@@ -3,7 +3,7 @@ from pathlib import Path
 from pandora_qwen25_omni import LanguageModel
 
 MODEL_DIR = "models"
-SAMPLES = Path(__file__).resolve().parents[2] / "demo" / "samples"
+SAMPLES = Path(__file__).resolve().parents[1] / "assets"
 SYSTEM = 'You are Qwen, a virtual human developed by the Qwen Team, Alibaba Group, capable of perceiving auditory and visual inputs, as well as generating text and speech.'
 
 FIRST_IMAGE = SAMPLES / "first-red-square.png"
@@ -19,7 +19,7 @@ with LanguageModel.from_pretrained(MODEL_DIR) as model:
     ]
     result = model.generate(
         single_image,
-        max_new_tokens=1024,
+        max_new_tokens=512,
         do_sample=False,
         repetition_penalty=1.0,
     )
@@ -35,7 +35,7 @@ with LanguageModel.from_pretrained(MODEL_DIR) as model:
     ]
     result = model.generate(
         multiple_images,
-        max_new_tokens=1024,
+        max_new_tokens=512,
         do_sample=False,
         repetition_penalty=1.0,
     )

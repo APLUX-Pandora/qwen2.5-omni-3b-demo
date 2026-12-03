@@ -1,6 +1,5 @@
 """Pandora LM v1 over the single native Qwen2.5-Omni C ABI."""
 from collections.abc import Mapping
-from contextlib import ExitStack
 from dataclasses import dataclass, field
 import math
 import os
@@ -18,8 +17,9 @@ _STATISTIC_KEYS = (
     'context_capacity', 'context_usable_tokens', 'new_prefill_tokens',
     'cached_tokens_before', 'cached_tokens_after', 'pending_eos_prepended',
     'generated_tokens', 'generated_tokens_including_eos', 'mrope_grid_count',
-    'preprocess_ms', 'vision_invoke_ms', 'audio_invoke_ms_list', 'tower_invoke_ms',
+    'preprocess_ms', 'vision_invoke_ms', 'audio_invoke_ms_list',
     'lm_ttft_ms', 'decode_tokens_per_second', 'total_native_request_ms',
+    'cached_tokens', 'prefill_tokens_per_second', 'vision_ms', 'audio_encode_ms',
     'generation_config', 'sampling_execution',
 )
 
@@ -30,9 +30,15 @@ class GenerationResult:
     audio: object
     finish_reason: str
     statistics: Mapping[str, object] = field(default_factory=dict, repr=False)
+    thinking: str = ""
 
     def __post_init__(self):
-        values = {key: self.statistics[key] for key in _STATISTIC_KEYS if key in self.statistics}
+        values = {
+            key: self.statistics[key]
+            for key in _STATISTIC_KEYS
+            if key in self.statistics
+            and not (key in ('vision_invoke_ms', 'audio_invoke_ms_list') and not self.statistics[key])
+        }
         object.__setattr__(self, 'statistics', _freeze(values))
 
 
@@ -42,6 +48,8 @@ class GenerationUpdate:
     text: str
     finish_reason: object = None
     audio_delta: object = None
+    thinking_delta: str = ""
+    thinking: str = ""
 
 
 class DynamicCache:
@@ -63,7 +71,7 @@ class DynamicCache:
             if self._active:
                 raise BusyError('Cache already has an active operation')
             if not self._valid:
-                raise InputError('Cache chain ended incompletely; create a new DynamicCache')
+                raise InputError('Cache failed and cannot continue; create a new DynamicCache')
             if self._owner is not None and self._owner is not model:
                 raise InputError('Cache belongs to another model instance')
             if self._cache is None and bind:
@@ -74,6 +82,11 @@ class DynamicCache:
 
     def _release(self, *, valid=True):
         with self._lock:
+            if valid is None:
+                try:
+                    valid = bool(self._cache.query()['valid']) if self._cache is not None else True
+                except Exception:
+                    valid = False
             self._valid = self._valid and valid
             self._active = False
 
@@ -90,20 +103,23 @@ class DynamicCache:
             if self._active:
                 raise BusyError('Cache has an active operation')
             if self._cache is None:
-                return _freeze(dict(bound=False, valid=self._valid, turns=0))
+                return _freeze({
+                    'turns': 0,
+                    'logical_history_tokens': 0,
+                    'context_capacity': 0,
+                    'context_usable_tokens': 0,
+                    'remaining_tokens': 0,
+                    'valid': self._valid,
+                })
             native = self._cache.query()
-            state = {key: native[key] for key in (
-                'turns', 'logical_history_tokens', 'pending_eos_tokens',
-                'context_capacity', 'context_usable_tokens', 'kv_logical_payload_bytes',
-            )}
-            restore = native['snapshot_restore']
-            state.update(
-                bound=True, valid=native['valid'] and self._valid, effective_kv_tokens=native['n_past'],
-                snapshot_restore={key: restore[key] for key in (
-                    'total_restore_ms', 'total_bytes', 'history_tokens', 'historical_prefill_tokens',
-                ) if key in restore},
-            )
-            return _freeze(state)
+            return _freeze({
+                'turns': native['turns'],
+                'logical_history_tokens': native['logical_history_tokens'],
+                'context_capacity': native['context_capacity'],
+                'context_usable_tokens': native['context_usable_tokens'],
+                'remaining_tokens': native['remaining_tokens'],
+                'valid': bool(native['valid'] and self._valid),
+            })
 
     def save(self, path):
         """Save a completed cache to a new private local directory."""
@@ -121,10 +137,9 @@ class DynamicCache:
         """Restore a compatible snapshot and bind the new cache to model."""
         if not isinstance(model, LanguageModel):
             raise InputError('Expected this SDK LanguageModel')
-        with model._lock:
-            return cls._from_native(model, model._model.load_cache(_local_path(path, "snapshot")))
+        return cls._from_native(model, model._model.load_cache(_local_path(path, "snapshot")))
 
-    def rebuild(self, *, system, retain_from_turn):
+    def rebuild(self, *, system=None, retain_from_turn):
         """Return a new cache with a replacement system message and a retained turn suffix."""
         with self._lock:
             self._check()
@@ -132,10 +147,10 @@ class DynamicCache:
                 raise BusyError('Cache has an active operation')
             if self._cache is None or not self._valid:
                 raise InputError('A completed bound cache is required')
-            if not isinstance(system, str) or '<|' in system or '\0' in system:
+            if system is not None and (not isinstance(system, str) or '<|' in system or '\0' in system):
                 raise InputError('Expected system text without template control markers or NUL')
             if type(retain_from_turn) is not int or not 0 <= retain_from_turn < 2**63:
-                raise InputError('Expected a nonnegative completed turn index')
+                raise InputError('Expected a nonnegative turn index')
             native = self._cache.rebuild(system=system, retain_from_turn=retain_from_turn)
             return self._from_native(self._owner, native)
 
@@ -158,14 +173,21 @@ class DynamicCache:
         self.close()
 
 
-def _messages(messages, audio_files):
+def _messages(messages):
     if not isinstance(messages, (list, tuple)) or not messages:
         raise InputError('messages must be a nonempty ordered sequence')
     result, expected = [], 'user'
     for index, message in enumerate(messages):
-        if not isinstance(message, dict) or set(message) != {'role', 'content'}:
+        if not isinstance(message, dict) or 'role' not in message or 'content' not in message:
             raise InputError('Expected role/content messages')
         role = message['role']
+        extra_keys = set(message) - {'role', 'content'}
+        if extra_keys:
+            if role == 'assistant' and extra_keys == {'thinking'}:
+                if message['thinking'] is not None and not isinstance(message['thinking'], str):
+                    raise InputError('Assistant thinking must be a string')
+            else:
+                raise InputError('Expected role/content messages')
         if not (index == 0 and role == 'system'):
             if role != expected:
                 raise InputError('Invalid message role order')
@@ -196,25 +218,22 @@ def _messages(messages, audio_files):
                 if images > 8 or audios > 1:
                     raise InputError('At most eight images and one audio per user message')
             parts.append({'type': kind, kind: value})
-        # Check the message's media limits before opening or staging any files.
+        # Check the message's media limits before opening any files.
         for part in parts:
             kind = part['type']
             if kind != 'text':
-                part[kind] = _local_media(part[kind], kind, audio_files)
+                part[kind] = _local_media(part[kind], kind)
         result.append(dict(role=role, content=parts))
     if result[-1]['role'] != 'user':
         raise InputError('Last message must be user')
     return result
 
 
-def _local_media(value, kind, audio_files):
+def _local_media(value, kind):
     value = _local_path(value, "media file")
     try:
         if not Path(value).is_file():
             raise InputError('Media file does not exist')
-        if kind == 'audio':
-            from ._media import _audio_path
-            return _audio_path(value, audio_files)
         if kind == 'image':
             from PIL import Image
             try:
@@ -242,19 +261,25 @@ class LanguageModel:
         raise TypeError('Use LanguageModel.from_pretrained')
 
     @classmethod
-    def from_pretrained(cls, model_dir, *, runtime=None):
+    def from_pretrained(cls, model_dir, *, runtime=None, max_concurrency=1):
+        if type(max_concurrency) is not int or max_concurrency < 1 or max_concurrency > 64:
+            raise InputError('max_concurrency must be an integer in [1, 64]')
         obj = object.__new__(cls)
         obj._lock = threading.RLock()
-        obj._model = _NativeModel.from_pretrained(model_dir, runtime=runtime)
+        obj._model = _NativeModel.from_pretrained(model_dir, runtime=runtime,
+                                                  max_concurrency=max_concurrency)
         return obj
 
     @property
     def capabilities(self):
         values = dict(self._model.capabilities)
-        values.update(api='LM v1', outputs=['text'], audio_output=False,
+        values.update(api='LM v2', outputs=['text'], audio_output=False, multi_turn=True,
+                      cache_seed_history=True, thinking=False, thinking_history='upstream',
+                      default_system_prompt=values.get('default_system_prompt', 'You are a helpful assistant.'),
                       audio_streaming=False, video_input=False,
                       streaming=bool(values.get('text_streaming')), cross_turn_cache=True,
-                      cache_query=True, cache_snapshot=True, cache_rebuild=True,
+                      max_concurrency=int(values.get('max_concurrency', 1)),
+                      cache_query=True, cache_snapshot=True, cache_rebuild=True, cache_turn_rollback=True,
                       token_count=True, generation_statistics=True,
                       generation_parameters=[name for name in
                           ('max_new_tokens','do_sample','temperature','top_p','top_k','repetition_penalty')
@@ -262,8 +287,10 @@ class LanguageModel:
         return _freeze(values)
 
     def _options(self, max_new_tokens, do_sample, temperature, top_p, top_k,
-                 repetition_penalty, return_audio):
+                 repetition_penalty, return_audio, thinking=False):
         self._model._check()
+        if thinking is not False:
+            raise UnsupportedFeatureError('Thinking mode is not delivered by this model')
         if return_audio is not False:
             raise UnsupportedFeatureError('Speech output is not delivered by this model')
         supported = self._model.capabilities.get('generation_parameters', ())
@@ -274,7 +301,8 @@ class LanguageModel:
                 raise UnsupportedFeatureError('Native backend cannot control ' + name)
         if do_sample is not None and type(do_sample) is not bool:
             raise InputError('do_sample must be bool')
-        if do_sample is not True and any(value is not None for value in (temperature, top_p, top_k)):
+        effective_do_sample = False if do_sample is None else do_sample
+        if not effective_do_sample and any(value is not None for value in (temperature, top_p, top_k)):
             raise InputError('temperature/top_p/top_k require do_sample=True for this call')
         if max_new_tokens is not None and (type(max_new_tokens) is not int or max_new_tokens <= 0):
             raise InputError('max_new_tokens must be a positive integer')
@@ -296,55 +324,50 @@ class LanguageModel:
         }.items() if value is not None}
 
     def generate(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
-                 top_p=None, top_k=None, repetition_penalty=None, return_audio=False,
+                 top_p=None, top_k=None, repetition_penalty=None, thinking=False, return_audio=False,
                  past_key_values=None):
         with self.generate_stream(messages, max_new_tokens=max_new_tokens, do_sample=do_sample,
                                   temperature=temperature, top_p=top_p, top_k=top_k,
-                                  repetition_penalty=repetition_penalty, return_audio=return_audio,
-                                  past_key_values=past_key_values) as stream:
+                                  repetition_penalty=repetition_penalty, thinking=thinking,
+                                  return_audio=return_audio, past_key_values=past_key_values) as stream:
             for _ in stream:
                 pass
             return stream.result
 
     def generate_stream(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
-                        top_p=None, top_k=None, repetition_penalty=None, return_audio=False,
-                        past_key_values=None):
-        with self._lock, ExitStack() as audio_files:
-            options = self._options(max_new_tokens, do_sample, temperature, top_p, top_k,
-                                    repetition_penalty, return_audio)
-            messages = _messages(messages, audio_files)
-            cache = past_key_values
-            if cache is not None and not isinstance(cache, DynamicCache):
-                raise InputError('Expected this SDK DynamicCache')
-            if cache is not None and sum(message['role'] == 'user' for message in messages) != 1:
-                raise InputError('Cached calls accept one user turn with an optional initial system')
-            native = cache._acquire(self) if cache is not None else None
-            try:
-                # Native request creation has already decoded the media when it returns.
-                stream = self._model.generate_stream(messages=messages, past_key_values=native, **options)
-            except BaseException:
-                if cache is not None:
-                    cache._release()
-                raise
-            return _GenerationStream(stream, cache)
+                        top_p=None, top_k=None, repetition_penalty=None, thinking=False,
+                        return_audio=False, past_key_values=None):
+        options = self._options(max_new_tokens, do_sample, temperature, top_p, top_k,
+                                repetition_penalty, return_audio, thinking=thinking)
+        messages = _messages(messages)
+        cache = past_key_values
+        if cache is not None and not isinstance(cache, DynamicCache):
+            raise InputError('Expected this SDK DynamicCache')
+        native = cache._acquire(self) if cache is not None else None
+        try:
+            # Native request creation has already decoded the media when it returns.
+            stream = self._model.generate_stream(messages=messages, past_key_values=native, **options)
+        except BaseException:
+            if cache is not None:
+                cache._release()
+            raise
+        return _GenerationStream(stream, cache)
 
-    def count_tokens(self, messages, *, past_key_values=None, max_new_tokens=None):
+    def count_tokens(self, messages, *, thinking=False, return_audio=False,
+                     past_key_values=None, max_new_tokens=None):
         """Plan the token budget for a request without running inference or binding an empty cache."""
-        with self._lock, ExitStack() as audio_files:
-            self._options(max_new_tokens, None, None, None, None, None, False)
-            messages = _messages(messages, audio_files)
-            cache = past_key_values
-            if cache is not None and not isinstance(cache, DynamicCache):
-                raise InputError('Expected this SDK DynamicCache')
-            if cache is not None and sum(message['role'] == 'user' for message in messages) != 1:
-                raise InputError('Cached calls accept one user turn with an optional initial system')
-            native = cache._acquire(self, bind=False) if cache is not None else None
-            try:
-                return self._model.count_tokens(messages=messages, past_key_values=native,
-                                                max_new_tokens=max_new_tokens)
-            finally:
-                if cache is not None:
-                    cache._release()
+        self._options(max_new_tokens, None, None, None, None, None, return_audio, thinking=thinking)
+        messages = _messages(messages)
+        cache = past_key_values
+        if cache is not None and not isinstance(cache, DynamicCache):
+            raise InputError('Expected this SDK DynamicCache')
+        native = cache._acquire(self, bind=False) if cache is not None else None
+        try:
+            return self._model.count_tokens(messages=messages, past_key_values=native,
+                                            max_new_tokens=max_new_tokens)
+        finally:
+            if cache is not None:
+                cache._release()
 
     def close(self):
         with self._lock:
@@ -387,7 +410,7 @@ class _GenerationStream:
 
     def _finish(self):
         raw = self._stream.result
-        text = self._text if raw.finish_reason == 'cancelled' else raw.text
+        text = raw.text   # cancelled: the answer the cache keeps (cache_turn_rollback)
         self._result = GenerationResult(text, None, raw.finish_reason, raw.statistics)
         try:
             self._stream.close()
@@ -395,7 +418,7 @@ class _GenerationStream:
             if self._stream._closed:
                 self._closed = True
                 if self._cache is not None:
-                    self._cache._release(valid=raw.finish_reason == 'stop')
+                    self._cache._release(valid=None)
 
     @property
     def result(self):
@@ -413,17 +436,17 @@ class _GenerationStream:
                 if self._stream._closed:
                     self._closed = True
                     if self._cache is not None:
-                        self._cache._release(valid=False)
+                        self._cache._release(valid=None)
                 raise
             raw = self._stream._result
             if raw is not None:
-                text = self._text if raw.finish_reason == 'cancelled' else raw.text
+                text = raw.text   # cancelled: the answer the cache keeps (cache_turn_rollback)
                 self._result = GenerationResult(text, None, raw.finish_reason, raw.statistics)
             else:
                 self._result = GenerationResult('', None, 'cancelled')
             self._closed = True
             if self._cache is not None:
-                self._cache._release(valid=self._result.finish_reason == 'stop')
+                self._cache._release(valid=None)
 
     def __enter__(self):
         self._stream._check_pid()

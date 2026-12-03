@@ -1,0 +1,2 @@
+# The OpenAI Python client, for the examples in openai/examples (the server needs nothing extra).
+openai>=2,<3

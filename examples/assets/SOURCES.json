@@ -16,12 +16,12 @@
     "source": "Project-authored Chinese question"
   },
   "first-red-square.png": {
-    "source": "Project-authored geometric test illustration, reused from authorized task media",
+    "source": "Project-authored geometric illustration",
     "content": "red square",
     "creation": "Pillow drawing; no evaluation-set image copied"
   },
   "second-blue-circle.png": {
-    "source": "Project-authored geometric test illustration, reused from authorized task media",
+    "source": "Project-authored geometric illustration",
     "content": "blue circle",
     "creation": "Pillow drawing; no evaluation-set image copied"
   }

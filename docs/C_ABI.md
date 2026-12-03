@@ -41,7 +41,7 @@ For tensor input, open a processor, prepare a batch, and create the request from
 | `q25o_last_error` | Read the last error on this thread | Borrowed JSON |
 | `q25o_buffer_free` | Release an SDK-allocated result buffer | Void |
 
-Prepared tensors are contiguous row-major views. Image inputs use unsigned 8-bit HWC RGB, and audio inputs use mono float32 at 16 kHz. Name the inputs by modality and index, such as `image_0` and `audio_0`. The result JSON contains `sequences`, `text`, `finish_reason`, and `statistics`. The C request defaults use up to 256 new tokens and greedy decoding.
+Prepared tensors are contiguous row-major views. Image inputs use unsigned 8-bit HWC RGB, and audio inputs use mono float32 at 16 kHz. Name the inputs by modality and index, such as `image_0` and `audio_0`. The result JSON contains `sequences`, `text`, `finish_reason`, and `statistics`. The C request defaults use greedy decoding (`do_sample=false`, `temperature=1.0`, `top_p=1.0`, `top_k=0`, `repetition_penalty=1.0`) and unlimited output length until EOS or the usable context limit.
 
 ### JSON options
 
@@ -50,9 +50,9 @@ optional generation value may be omitted or set to JSON `null` for its default.
 
 | Function | Required keys | Optional keys and defaults |
 | --- | --- | --- |
-| `q25o_model_open` | None | `model_dir` (string) defaults to `models`, where the SDK uses the manifest at the root or discovers a single package in an immediate child. `target` (string) selects a manifest target. Omit it to select the complete local target for the device. |
+| `q25o_model_open` | None | `model_dir` (string) defaults to `models`, where the SDK uses the manifest at the root or discovers a single package in an immediate child. `target` (string) selects a manifest target. Omit it to select the complete local target for the device. `max_concurrency` (positive integer, default `1`) sets the maximum concurrent sessions/requests on this model instance. |
 | `q25o_processor_open` | `model_dir` (string) | `target` (string), Omit it to select the sole complete local target for preprocessing. |
-| `q25o_request_create`, `q25o_model_count` | One of `messages` (array) or `prompt` (string) | Generation options below. `cache_handle` (integer) selects a cache from this model. `images` (string or array of strings) and `audio` (string) are local paths for the final user message and cannot be combined with media in `messages`. |
+| `q25o_request_create`, `q25o_model_count` | One of `messages` (array) or `prompt` (string) | Generation options below. `cache_handle` (integer) selects a cache from this model. `images` (string or array of strings) and `audio` (string) are local paths (JPEG/PNG images, WAV/FLAC/MP3 audio) for the final user message and cannot be combined with media in `messages`. |
 | `q25o_request_create_tensors`, `q25o_model_count_tensors` | None. Pass the prepared tensor views as separate C arguments. | Generation options below and `cache_handle` (integer) from the same model. |
 | `q25o_cache_save` | `path` (string), a new destination directory | None |
 | `q25o_cache_load` | `path` (string), a saved snapshot directory | None |
@@ -67,33 +67,46 @@ ends in `user`. Use a plain string for text or an ordered array of objects.
 Each object has `type` equal to `text`, `image`, or `audio` and a same-named
 member with its text or local media path. The template function only uses the
 type for media placeholders. The processor receives media data separately. Only user messages may contain
-media. A cached generation takes one new user message, with an optional system
-message only before the first turn.
+media. Omitting an initial `system` message uses the default system prompt
+`"You are a helpful assistant."`. Passing an initial `system` message replaces
+it; leading and trailing whitespace is stripped before rendering, an empty or
+whitespace-only string renders an empty system prompt (distinct from omitting
+`system`), and template control markers such as `<|` return `Q25O_INPUT`. The first cached generation accepts an optional `system` message and either one
+`user` message or full prior `user`/`assistant` history (`cache_seed_history`).
+Cached continuations take one new `user` message only (passing `system` or
+repeated history returns `Q25O_INPUT`). `q25o_cache_fork` uses the default
+system prompt when `system` is omitted or `null`, and applies the same trimming
+and empty-string rules when `system` is a string.
 
 | Generation key | Type and allowed values | Default |
 | --- | --- | --- |
-| `max_new_tokens` | Positive integer, subject to the context budget | `256` |
-| `do_sample` | Boolean | `false` |
-| `temperature` | Finite number greater than zero | `1.0` |
+| `max_new_tokens` | Positive integer, subject to the context budget | `null` (unlimited until EOS or usable context limit) |
+| `do_sample` | Boolean | `false` (greedy) |
+| `temperature` | Finite number greater than zero when explicitly passed | `1.0` |
 | `top_p` | Number in `(0, 1]` | `1.0` |
 | `top_k` | Nonnegative 32-bit signed integer. Zero disables top-k filtering. | `0` |
 | `repetition_penalty` | Finite number greater than zero | `1.0` |
 | `frequency_penalty`, `presence_penalty` | Finite numbers | `0.0` |
 | `use_cache` | Boolean. False recomputes context for inference. | `true` |
 
-Explicit non-null `temperature`, `top_p`, or `top_k` requires
-`"do_sample": true`. Count calls report `fits` for the requested output budget.
+Omitted or `null` generation keys always resolve to the fixed universal greedy
+defaults (`do_sample=false`, `temperature=1.0`, `top_p=1.0`, `top_k=0`,
+`repetition_penalty=1.0`) and unlimited output length (`default_max_new_tokens=null`),
+reported via `default_*` fields in `q25o_model_query` (packed model configs do
+not override API defaults). Explicit non-null `temperature`, `top_p`, or `top_k`
+requires `"do_sample": true`.
+Count calls report `fits` for the requested output budget.
 
 ### JSON results
 
 | Function | Fields |
 | --- | --- |
-| `q25o_model_query` | Model capabilities in `inputs`, `text_streaming`, `max_images_per_message`, `max_audio_per_message`, `mixed_image_audio`, `multimodal_messages`, `generation_parameters`, `use_cache_values`, and `do_sample_values`. The loaded model reports `target`, `lm_shards`, `position_revision`, `encrypted_graphs_required`, `context_capacity`, `context_usable_tokens`, and `context_buckets`. Generation defaults use the `default_` prefix. The worker reports `cpu_ids`, `model_worker_tid`, `worker_observed_cpu_ids`, and `worker_affinity_match`. |
+| `q25o_model_query` | Model capabilities in `inputs`, `outputs`, `multi_turn`, `cross_turn_cache`, `cache_seed_history`, `cache_query`, `cache_snapshot`, `cache_rebuild`, `cache_turn_rollback`, `thinking`, `thinking_history`, `default_system_prompt`, `token_count`, `generation_statistics`, `text_streaming`, `max_images_per_message`, `max_audio_per_message`, `mixed_image_audio`, `multimodal_messages`, `generation_parameters`, `use_cache_values`, and `do_sample_values`. The loaded model reports `target`, `lm_shards`, `position_revision`, `encrypted_graphs_required`, `context_capacity`, `context_usable_tokens`, and `context_buckets`. Generation defaults use the `default_` prefix. The worker reports `cpu_ids`, `model_worker_tid`, `worker_observed_cpu_ids`, and `worker_affinity_match`. |
 | `q25o_request_plan` | Integer `input_tokens`, `cached_tokens`, `new_prefill_tokens`, `context_capacity`, and `context_usable_tokens`. Read before executing the request. |
 | `q25o_model_count`, `q25o_model_count_tensors` | Plan fields plus `media_tokens`, `image_tokens`, `audio_tokens`, `reserved_output_tokens`, and boolean `fits`. The message path also returns `image_count`, `audio_count`, `vision_buckets`, `vision_bucket`, and `prefix_tokens`. |
 | `q25o_request_result` | `text` (newly generated text), `sequences` (input and generated token IDs), `finish_reason` (`stop`, `length`, or `cancelled`), and `statistics` (object). |
-| `q25o_cache_query` | `valid`, `turns`, `logical_history_tokens`, `pending_eos_tokens`, backend occupancy `n_past`, context limits and `kv_logical_payload_bytes` and `kv_capacity_logical_payload_bytes`. A live cache also reports `valid_kv_tokens`, `n_prompt`, `n_generated`, `last_token`, `last_is_eos`, and `pending`. `snapshot_restore` holds restore diagnostics when available. |
-| `q25o_cache_save` | `path`, `total_bytes`, `files` (relative names mapped to `bytes` and `sha256`), `save_ms`, `n_past`, and `history_tokens`. |
+| `q25o_cache_query` | `valid`, `turns`, `logical_history_tokens`, `pending_eos_tokens`, backend occupancy `n_past`, `context_capacity`, `context_usable_tokens`, `remaining_tokens`, `history_bytes`, `kv_logical_payload_bytes` and `kv_capacity_logical_payload_bytes`. `snapshot_restore` holds restore diagnostics when available. |
+| `q25o_cache_save` | `path`, `total_bytes`, `save_ms`, `turns`, `n_past`, and `history_tokens`. |
 | `q25o_processor_template` | `text` (rendered template) and `input_ids` (integer token array). |
 | `q25o_processor_decode` | Array of strings, one per input sequence. |
 
@@ -107,8 +120,8 @@ the request and how far execution progressed.
 
 Message and tensor count calls reserve the model while preparing input. They
 run no inference and leave cache history unchanged. Use `fits` to check the
-usable budget. Invalid options, cache binding or output budget and input that
-exceeds the physical context return `Q25O_INPUT`.
+usable budget; input longer than the context reports `fits=false`. Invalid
+options, cache binding or output budget return `Q25O_INPUT`.
 
 Save requires an idle, valid cache with a completed turn and a new destination
 directory. If the destination cannot be written, save returns `Q25O_RESOURCE`
@@ -120,9 +133,12 @@ snapshot returns `Q25O_INPUT`. Both saving and loading require the model directo
 Snapshots contain private conversation data. Keep the directory intact in a
 private location and load snapshots from trusted sources.
 
-Fork requires an idle, valid cache and an existing completed turn index. It
-replaces the system message and retains the indexed turn and its suffix in a
-new cache on the same model. The source is unchanged. Invalid input, an
+Fork requires an idle, valid cache and a nonnegative `retain_from_turn` index
+(`0 <= retain_from_turn <= turns`; equal to `turns` retains zero turns). Omitting
+`system` or passing `null` uses the default system prompt. It returns a new
+independent cache on the same model; the source is unchanged and closing the old
+cache does not affect the new cache. Context-limit failures return `Q25O_INPUT`
+with `error_code="context_length_exceeded"` in `q25o_last_error()`. Invalid input, an
 unusable cache, an existing save destination or an out-of-range turn returns
 `Q25O_INPUT`. An active operation returns `Q25O_BUSY`. A closed handle or a call
 from a forked process returns `Q25O_CLOSED`. Close each cache returned by load
@@ -142,9 +158,21 @@ or fork separately. Free each returned JSON buffer with `q25o_buffer_free`.
 | `Q25O_BACKEND` | The inference backend rejected a setting or operation | Check the Runtime settings and capture the backend diagnostics. |
 | `Q25O_INTERNAL` | Unexpected SDK failure | Capture the error and release the affected resources. |
 
+With `use_cache=true`, a cache stays valid after a `length` or `cancelled`
+result: the turn is kept with the user message and the result `text` (everything
+the backend produced before the limit or cancellation took effect), so the next
+turn continues from that `text` (`cache_turn_rollback`). With `use_cache=false`,
+a `length` or `cancelled` turn is not kept and `q25o_cache_query` reports
+`valid=false`. After a recoverable execution failure with `use_cache=true`, the
+turn is rolled back and the cache is at the state before it. `q25o_cache_query`
+reports `valid`. Error JSON from
+`q25o_last_error` carries `category` (`input`, `unsupported`, `busy`, `closed`,
+`resource`, `backend`, `internal`) next to `message`, `code`, `native_code` and
+`operation`.
+
 ## Threads and ownership
 
-Handles are process-local. Requests reserve their model until released. The text callback runs on the model worker and borrows UTF-8 bytes until it returns. A nonzero callback return requests cancellation. Use the caller thread for blocking model or cache operations.
+Handles are process-local. With `max_concurrency=1` (default), requests reserve their model until released; with `max_concurrency > 1`, multiple threads may create and execute concurrent requests on the same model instance while each individual cache remains serialized (`Q25O_BUSY` on concurrent use of the same cache). The text callback runs on the model worker and borrows UTF-8 bytes until it returns. A nonzero callback return requests cancellation. Use the caller thread for blocking model or cache operations.
 
 Processor input views are synchronous borrows. A batch owns the views returned by `q25o_batch_tensor` until the batch closes. Request creation copies its input tensors. Do not close a batch while another thread is borrowing a view.
 

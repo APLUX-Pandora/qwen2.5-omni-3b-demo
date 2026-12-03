@@ -13,17 +13,21 @@ from ._runtime import Runtime
 
 
 class OmniError(RuntimeError):
-    def __init__(self, message, *, native_code=0, operation=""):
+    _category = "internal"   # LM contract error category
+    def __init__(self, message, *, native_code=0, operation="", code=None):
         super().__init__(message)
-        self.native_code, self.operation = native_code, operation
-class InputError(OmniError, ValueError): pass
-class UnsupportedFeatureError(OmniError): pass
-class BusyError(OmniError): pass
-class ClosedError(OmniError): pass
-class InferenceError(OmniError): pass
-class ResourceError(OmniError): pass
-class BackendError(InferenceError): pass
-class InternalError(OmniError): pass
+        self.native_code, self.operation, self.code = native_code, operation, code
+    @property
+    def category(self):
+        return self._category
+class InputError(OmniError, ValueError): _category = "input"
+class UnsupportedFeatureError(OmniError): _category = "unsupported"
+class BusyError(OmniError): _category = "busy"
+class ClosedError(OmniError): _category = "closed"
+class InferenceError(OmniError): _category = "backend"
+class ResourceError(OmniError): _category = "resource"
+class BackendError(InferenceError): _category = "backend"
+class InternalError(OmniError): _category = "internal"
 
 
 @dataclass(frozen=True)
@@ -97,7 +101,7 @@ class _Native:
             cls = {1: InputError, 2: UnsupportedFeatureError, 3: BusyError, 4: ClosedError,
                    5: InferenceError, 6: ResourceError, 7: BackendError, 8: InternalError
                    }.get(rc, InternalError)
-            raise cls(data.get("message", "Native inference failed"), native_code=data.get("native_code", 0), operation=data.get("operation") or name)
+            raise cls(data.get("message", "Native inference failed"), native_code=data.get("native_code", 0), operation=data.get("operation") or name, code=data.get("error_code"))
     def create(self, name, values, *prefix):
         try: data = json.dumps(values, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except (TypeError, ValueError, UnicodeError) as exc: raise InputError("Invalid request encoding") from exc
@@ -136,15 +140,18 @@ def _local_path(path, label):
 class _Model:
     def __init__(self): raise TypeError("Use _Model.from_pretrained")
     @classmethod
-    def from_pretrained(cls, model_dir, *, runtime=None):
+    def from_pretrained(cls, model_dir, *, runtime=None, max_concurrency=1):
         if runtime is not None and not isinstance(runtime, Runtime):
             raise InputError("Runtime provider mismatch")
+        if type(max_concurrency) is not int or max_concurrency < 1 or max_concurrency > 64:
+            raise InputError("max_concurrency must be an integer in [1, 64]")
         obj = object.__new__(cls)
         obj._pid, obj._closed = os.getpid(), True
         obj._close_lock = threading.Lock()
         obj._native = _Native()
         try:
-            values = {"model_dir": _local_path(model_dir, "model directory")}
+            values = {"model_dir": _local_path(model_dir, "model directory"),
+                      "max_concurrency": max_concurrency}
             with (nullcontext() if runtime is None else runtime.borrow_handle()) as native_handle:
                 obj._handle = obj._native.create("model_open", values, native_handle)
             obj._closed = False
@@ -238,14 +245,17 @@ class _Cache:
             self._native.call("cache_save",self._handle,C.byref(opts),C.byref(out))
             return _freeze(json.loads(C.string_at(out).decode("utf-8")))
         finally: self._native.lib.q25o_buffer_free(out)
-    def rebuild(self, *, system, retain_from_turn):
+    def rebuild(self, *, system=None, retain_from_turn):
         """Rebuild a completed suffix with a new system header in a new cache.
 
         Retained token IDs/media embeddings are copied exactly; positions and KV
-        are recomputed. Selection policy and summary generation belong to callers.
+        are recomputed. History selection policy belongs to callers.
         """
         self._check()
-        handle=self._native.create("cache_fork",dict(system=system,retain_from_turn=retain_from_turn),self._handle)
+        payload = dict(retain_from_turn=retain_from_turn)
+        if system is not None:
+            payload["system"] = system
+        handle=self._native.create("cache_fork",payload,self._handle)
         obj=object.__new__(_Cache)
         obj._model,obj._native,obj._pid=self._model,self._native,self._pid
         obj._handle,obj._closed,obj._close_lock=handle,False,threading.Lock()

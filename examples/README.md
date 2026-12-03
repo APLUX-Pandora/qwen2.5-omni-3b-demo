@@ -9,9 +9,10 @@
 | [python/audio_chat.py](python/audio_chat.py) | Ask about the weather and suggested activity in the WAV recording. |
 | [python/image_audio_chat.py](python/image_audio_chat.py) | Send two images, a WAV recording, and text in an ordered user message. |
 | [python/kv_cache_chat.py](python/kv_cache_chat.py) | Reuse one `DynamicCache` across three turns. Pass one new question each time. |
+| [python/concurrent_chat.py](python/concurrent_chat.py) | Run concurrent streaming turns across isolated `DynamicCache` sessions on one loaded model (`max_concurrency=2`). |
 | [c/infer_tensors.c](c/infer_tensors.c) | Prepare input tensors, generate text, and read the result through the C ABI. |
 
-The media examples use the geometric images and English speech in [demo/samples](../demo/samples/).
+The media examples use the geometric images and English speech in [assets](assets/).
 
 ## Before you run
 
@@ -27,7 +28,7 @@ Ask a text question.
 python examples/python/text_chat.py
 ```
 
-Example output:
+Output:
 
 ```text
 我是来自阿里云的超大规模语言模型，我叫通义千问。
@@ -41,7 +42,7 @@ Ask a question about a red square, then compare it with a blue circle.
 python examples/python/image_chat.py
 ```
 
-Example output:
+Output:
 
 ```text
 Single image: 这个图形是红色的，形状是一个正方形。如果还有其他问题，欢迎随时问我。
@@ -56,7 +57,11 @@ Ask about the weather and suggested activity in the WAV recording.
 python examples/python/audio_chat.py
 ```
 
-The script prints its answer.
+Output:
+
+```text
+The weather is sunny today. The speaker suggests taking a walk in the park. If you want to know more about the park or the weather, feel free to ask.
+```
 
 ### image_audio_chat.py
 
@@ -66,7 +71,11 @@ Send two images, a WAV recording, and text in an ordered user message.
 python examples/python/image_audio_chat.py
 ```
 
-The script prints its answer.
+Output:
+
+```text
+第一张图是红色的正方形，第二张图是蓝色的圆形。嗯，那音频里的英文是：The weather is sunny today. Let's take a walk in the park.如果还有啥想聊的，随时跟我说哈。
+```
 
 ### kv_cache_chat.py
 
@@ -76,11 +85,37 @@ Reuse one `DynamicCache` across three turns. Pass one new question each time.
 python examples/python/kv_cache_chat.py
 ```
 
-Example output:
+Output:
 
 ```text
+User: 我叫小秦。
+Assistant: 你好，小秦！很高兴认识你。有什么我可以帮助你的吗？
 User: 我叫什么？
 Assistant: 你叫小秦。
+User: 用英文回答上一题。
+Assistant: My name is Xiao Qin.
+```
+
+### concurrent_chat.py
+
+Run concurrent streaming turns across two isolated `DynamicCache` sessions on one loaded model (`max_concurrency=2`).
+
+```bash
+python examples/python/concurrent_chat.py
+```
+
+Output:
+
+```text
+max_concurrency: 2
+[Session A] User: 我叫小秦。
+[Session A] Assistant (15 chunks): 你好，小秦！很高兴认识你。有什么我可以帮助你的吗？
+[Session A] User: 我叫什么？
+[Session A] Assistant (5 chunks): 你叫小秦。
+[Session B] User: 我叫小王。
+[Session B] Assistant (9 chunks): 你好，小王。很高兴认识你。
+[Session B] User: 我叫什么？
+[Session B] Assistant (5 chunks): 你叫小王。
 ```
 
 ## C example
@@ -101,6 +136,10 @@ cc -std=c99 -Wall -Wextra -Werror -I sdk/include examples/c/infer_tensors.c \
 examples/c/infer_tensors models
 ```
 
-The program prints a `C_RESULT_JSON=` line with the answer, token IDs, and finish reason.
+Output:
+
+```text
+C_RESULT_JSON={"finish_reason":"stop","sequences":[151644,8948,198,2610,525,264,10950,17847,13,151645,198,151644,872,198,9707,151645,198,151644,77091,198,9707,0,2585,646,358,7789,498,3351,30,151645],"statistics":{...},"text":"Hello! How can I assist you today?"}
+```
 
 See [C ABI](../docs/C_ABI.md) for ownership and error handling.

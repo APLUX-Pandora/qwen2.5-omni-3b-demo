@@ -43,13 +43,13 @@ models/
   models.json
   SHA256SUMS
   tokenizer.json
-  embedding_fp32.bin
+  embedding.bin
   prefix/
   processor/
   vision/
   targets/
     <target-folder>/
-      *.bin.aidem
+      *.aidem
 ```
 
 The SDK reads `models.json`, checks that the shared resources and one complete target are present, and reports what is missing. `hf download` verifies each large file's checksum.

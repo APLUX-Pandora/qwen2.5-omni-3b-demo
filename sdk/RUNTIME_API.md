@@ -78,4 +78,6 @@ Without `runtime=`, each model owns its default Runtime and releases it on close
 
 Run the NPU models of different Demos in separate processes.
 
+Do not reuse an inherited Runtime handle after `fork()`; create a new Runtime in each child process.
+
 C applications use the same settings through [pandora_runtime.h](include/pandora_runtime.h); see the [C ABI](../docs/C_ABI.md).

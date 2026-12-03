@@ -7,7 +7,7 @@ QUESTION = "请用一句话介绍你自己。"
 with LanguageModel.from_pretrained(MODEL_DIR) as model:
     result = model.generate(
         [{"role": "user", "content": QUESTION}],
-        max_new_tokens=1024,
+        max_new_tokens=512,
         do_sample=False,
         repetition_penalty=1.0,
     )

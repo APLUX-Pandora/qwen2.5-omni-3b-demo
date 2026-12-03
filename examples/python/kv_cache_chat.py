@@ -9,7 +9,7 @@ with LanguageModel.from_pretrained(MODEL_DIR) as model, DynamicCache() as cache:
         result = model.generate(
             [{"role": "user", "content": question}],
             past_key_values=cache,
-            max_new_tokens=1024,
+            max_new_tokens=512,
             do_sample=False,
             repetition_penalty=1.0,
         )
