@@ -53,7 +53,7 @@ arrive during generation.
 | --- | --- | --- |
 | `model_dir` | Required local `str` or text-valued `os.PathLike` | Package root containing `models.json`. Relative paths use the caller's working directory. |
 | `runtime` | This SDK's `Runtime` or `None` | `None` creates a model-owned default Runtime. An explicit Runtime is caller-owned. See [Runtime](RUNTIME_API.md). |
-| `max_concurrency` | Positive `int` (default `1`) | Maximum concurrent sessions/requests sharing one loaded model instance (`1` uses the single-stream path; `> 1` enables lazy zero-copy multi-slot scheduling, isolated multi-`DynamicCache` turns, exclusive multimodal encoder arbitration, and concurrent-safe snapshots). Exposed in `model.capabilities["max_concurrency"]`. |
+| `max_concurrency` | Positive `int` in `[1, 64]` (default `1`) | Maximum concurrent sessions/requests sharing one loaded model instance (`1` uses the single-stream path; `> 1` enables single-instance multi-slot scheduling with isolated multi-`DynamicCache` turns, exclusive multimodal encoder arbitration, and concurrent-safe snapshots). On 32-bit DSP PD platforms the scheduler runs with `hot_slots=1` (zero extra DSP virtual address space; inactive concurrent slots stay in CPU DDR and swap compactly on slice boundaries; only large-VA platforms such as IQ10 support multiple simultaneous hot DSP slots). Exposed in `model.capabilities["max_concurrency"]`. |
 
 The loader discovers the single complete local resource set described by
 models.json. Model loading initializes the language model and both media tower
@@ -345,9 +345,9 @@ require no release.
 
 ### Complete examples and Runtime
 
-The [examples index](../examples/README.md) links five independent, directly
-runnable Python scripts for text, single/multiple images, audio, mixed image/audio
-and three-round cache reuse. The [SDK integration guide](README.md) links back to
+The [examples index](../examples/README.md) links six independent, directly
+runnable Python scripts for text, single/multiple images, audio, mixed image/audio,
+three-round cache reuse and concurrent requests on one loaded model. The [SDK integration guide](README.md) links back to
 this reference. Hardware configuration and explicit Runtime ownership are described
 in [Runtime](RUNTIME_API.md).
 

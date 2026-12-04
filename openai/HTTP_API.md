@@ -2,7 +2,7 @@
 
 The wire contract of `pandora_openai.serve()`. The Web UI and external OpenAI clients use exactly these endpoints; there is no private backend.
 
-One process serves one model. Requests run one at a time in FIFO order (§Queue).
+One process serves one model. Requests queue in FIFO order; up to `model.max_concurrency` of them run at once (default 1, see Queue and concurrency below).
 All bodies are JSON (UTF-8) unless noted. Errors use the OpenAI shape:
 
 ```json
@@ -161,11 +161,38 @@ Files referenced by a stored conversation are retained in that conversation; unr
 
 `GET /v1/models` → `{"object":"list","data":[{"id":"<id>","object":"model","created":...,"owned_by":"pandora"}]}`; `GET /v1/models/{id}`.
 
+## POST /v1/embeddings
+
+Exposed only when serving an `EmbeddingModel` (LM endpoints return 404, and `web` is disallowed; `POST /v1/embeddings` returns 404 when serving a `LanguageModel`). Stateless: nothing is written to disk.
+
+| Field | Required | Mapping |
+| --- | --- | --- |
+| `model` | yes | Must equal the served model id (`GET /v1/models`), else 404 `model_not_found` |
+| `input` | yes | Non-empty string or non-empty list of strings (token ID arrays are rejected with 400 `unsupported_content`) |
+| `encoding_format` | no | `"float"` (default) or `"base64"` (little-endian IEEE-754 float32 bytes) |
+| `dimensions` | no | Positive integer; supported only when `capabilities.variable_dimensions` is true (truncates and L2-normalizes), else 400 `unsupported_parameter` |
+| `user` | no | Accepted, not used for encoding |
+| `prompt_name` (extension) | no | Forwarded to SDK `prompt_name` (e.g. `"query"`). Mutually exclusive with `prompt`; unknown names give 400 |
+| `prompt` (extension) | no | Custom prefix string forwarded to SDK `prompt`. Mutually exclusive with `prompt_name` |
+| `timings` (extension) | no | `true` adds a `timings` object (`source`, `queue_ms`, `encode_ms`, `prompt_tokens`, `tokens_per_second`, `total_ms`, `http_overhead_ms`) |
+| any other field | — | 400 `unsupported_parameter` |
+
+Response:
+
+```json
+{"object":"list",
+ "data":[{"object":"embedding","index":0,"embedding":[0.0123,-0.0456]}],
+ "model":"<id>",
+ "usage":{"prompt_tokens":18,"total_tokens":18}}
+```
+
+Input exceeding `capabilities.max_input_tokens` returns 400 `context_length_exceeded`.
+
 ## Extensions (`/v1/edge_extension/...`)
 
 | Endpoint | Notes |
 | --- | --- |
-| `GET /v1/edge_extension/model` | `{"id", "capabilities": {...}, "web": {display name, examples, generation parameters} \| null}` |
+| `GET /v1/edge_extension/model` | `{"id", "task": "lm"\|"embedding", "capabilities": {...}, "web": {display name, examples, generation parameters} \| null}` |
 | `GET /v1/edge_extension/conversations` | Conversations of the caller, newest first: `id`, `title`, `updated_at`, `turns` |
 | `GET /v1/edge_extension/conversations/{id}/context` | Context usage: `used_tokens`, `usable_tokens`, `capacity`, `truncations` (turns dropped by `truncation: auto`), `active` |
 | `POST /v1/edge_extension/conversations/{id}/count_tokens` | `{"input", "instructions"?, "modalities"?, "audio"?, "reasoning"?, "tools"?}` as the next turn would send them; generates and saves nothing. `fits`: the input fits the usable context (nothing is reserved for the answer); `fits_alone`: it would fit a new conversation; `input_tokens`, `cached_tokens`, `usable_tokens`, `room_tokens` (the longest possible answer). `counted: false` and `fits: null` when the model has no `token_count` |
@@ -180,4 +207,4 @@ Values come from the SDK `statistics` (timed natively by the SDK; prefill tokens
 
 `GET /health` → `{"status":"ok"|"loading"|"closing","model":"<id>","active":bool,"queue_depth":n,"uptime_seconds":s}`.
 
-Queue and concurrency: aligned with `model.max_concurrency` (default `1`, or `K > 1` via `--max-concurrency K`). Up to `K` independent requests run concurrently (interleaved streaming); requests targeting the same `conversation` serialize in FIFO order; excess requests wait FIFO (default depth 16, beyond → 429 `queue_full`; wait timeout 300 s → 503 `queue_timeout`). Active conversations share a `K`-slot LRU hot KV pool, transparently spilling to and reloading from disk snapshots beyond `K`. A client that disconnects while waiting leaves the queue.
+Queue and concurrency: aligned with `model.max_concurrency` (default `1`; `K > 1` when the model supports it and the server is started with `--max-concurrency K`). Up to `K` independent requests run concurrently (interleaved streaming); requests targeting the same `conversation` serialize in FIFO order; excess requests wait FIFO (default depth 16, beyond → 429 `queue_full`; wait timeout 300 s → 503 `queue_timeout`). Active conversations share a `K`-slot LRU hot KV pool, transparently spilling to and reloading from disk snapshots beyond `K`. A client that disconnects while waiting leaves the queue.

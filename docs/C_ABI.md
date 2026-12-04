@@ -50,7 +50,7 @@ optional generation value may be omitted or set to JSON `null` for its default.
 
 | Function | Required keys | Optional keys and defaults |
 | --- | --- | --- |
-| `q25o_model_open` | None | `model_dir` (string) defaults to `models`, where the SDK uses the manifest at the root or discovers a single package in an immediate child. `target` (string) selects a manifest target. Omit it to select the complete local target for the device. `max_concurrency` (positive integer, default `1`) sets the maximum concurrent sessions/requests on this model instance. |
+| `q25o_model_open` | None | `model_dir` (string) defaults to `models`, where the SDK uses the manifest at the root or discovers a single package in an immediate child. `target` (string) selects a manifest target. Omit it to select the complete local target for the device. `max_concurrency` (integer in `[1, 64]`, default `1`) sets the maximum concurrent sessions/requests on this model instance. |
 | `q25o_processor_open` | `model_dir` (string) | `target` (string), Omit it to select the sole complete local target for preprocessing. |
 | `q25o_request_create`, `q25o_model_count` | One of `messages` (array) or `prompt` (string) | Generation options below. `cache_handle` (integer) selects a cache from this model. `images` (string or array of strings) and `audio` (string) are local paths (JPEG/PNG images, WAV/FLAC/MP3 audio) for the final user message and cannot be combined with media in `messages`. |
 | `q25o_request_create_tensors`, `q25o_model_count_tensors` | None. Pass the prepared tensor views as separate C arguments. | Generation options below and `cache_handle` (integer) from the same model. |
