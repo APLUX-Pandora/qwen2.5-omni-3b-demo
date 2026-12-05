@@ -38,7 +38,7 @@ with LanguageModel.from_pretrained("models") as model:
     print(result.text)
 ```
 
-The Demo requests up to 512 new tokens with greedy decoding. When sampling parameters are omitted, the SDK uses the packed Genie model defaults (currently greedy: `temp=0`, `top-k=1`, `top-p=1.0`). Omitting a `system` message uses the default system prompt `"You are a helpful assistant."`; add an initial `{"role": "system", "content": "..."}` message to customize it, or pass an empty or whitespace-only string for an empty system prompt. See the Python API reference for the full SDK defaults.
+The Demo requests up to 512 new tokens with greedy decoding. When sampling parameters are omitted, the SDK uses its universal defaults (greedy decoding, no penalties). Omitting a `system` message uses the default system prompt `"You are a helpful assistant."`; add an initial `{"role": "system", "content": "..."}` message to customize it, or pass an empty or whitespace-only string for an empty system prompt. See the Python API reference for the full SDK defaults.
 
 ## Documentation
 

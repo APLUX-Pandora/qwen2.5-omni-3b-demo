@@ -86,7 +86,8 @@ and empty-string rules when `system` is a string.
 | `top_p` | Number in `(0, 1]` | `1.0` |
 | `top_k` | Nonnegative 32-bit signed integer. Zero disables top-k filtering. | `0` |
 | `repetition_penalty` | Finite number greater than zero | `1.0` |
-| `frequency_penalty`, `presence_penalty` | Finite numbers | `0.0` |
+| `frequency_penalty`, `presence_penalty` | Finite numbers in `[-2, 2]`, applied to generated tokens in the penalty window | `0.0` |
+| `seed` | Integer in `[0, 4294967295]`; random seed for `do_sample=true`, ignored by greedy decoding | `null` (seed 42) |
 | `use_cache` | Boolean. False recomputes context for inference. | `true` |
 
 Omitted or `null` generation keys always resolve to the fixed universal greedy
@@ -94,7 +95,11 @@ defaults (`do_sample=false`, `temperature=1.0`, `top_p=1.0`, `top_k=0`,
 `repetition_penalty=1.0`) and unlimited output length (`default_max_new_tokens=null`),
 reported via `default_*` fields in `q25o_model_query` (packed model configs do
 not override API defaults). Explicit non-null `temperature`, `top_p`, or `top_k`
-requires `"do_sample": true`.
+requires `"do_sample": true`. Penalties also apply to greedy decoding. Their
+window is the last 64 tokens of the request's full input (cached history and
+media placeholders included) followed by the generated tokens;
+`repetition_penalty` counts every token in it, the other two only generated
+tokens. A request gives the same output alone or with concurrent requests.
 Count calls report `fits` for the requested output budget.
 
 ### JSON results

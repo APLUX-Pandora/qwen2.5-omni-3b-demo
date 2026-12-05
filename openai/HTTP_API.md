@@ -2,11 +2,11 @@
 
 The wire contract of `pandora_openai.serve()`. The Web UI and external OpenAI clients use exactly these endpoints; there is no private backend.
 
-One process serves one model. Requests queue in FIFO order; up to `model.max_concurrency` of them run at once (default 1, see Queue and concurrency below).
+One process serves one model: a `LanguageModel` (chat, responses, conversations, files, Web UI), an `EmbeddingModel` (`POST /v1/embeddings`) or a `RerankerModel` (`POST /v1/rerank`); the kind is told from the model object, and the other kinds' endpoints return 404. Demos use port 7860 for LM, 7861 for embedding and 7862 for reranker models, so all three can run on one device. Requests queue in FIFO order; up to `model.max_concurrency` of them run at once (default 1, see Queue and concurrency below).
 All bodies are JSON (UTF-8) unless noted. Errors use the OpenAI shape:
 
 ```json
-{"error": {"message": "...", "type": "invalid_request_error", "code": "unsupported_parameter", "param": "seed"}}
+{"error": {"message": "...", "type": "invalid_request_error", "code": "unsupported_parameter", "param": "logprobs"}}
 ```
 
 | Status | `type` | When |
@@ -41,8 +41,10 @@ The server listens on the LAN (`0.0.0.0`) by default and speaks HTTPS and plain 
 | `temperature` | both | `0` → greedy (`do_sample=False`); other values → `do_sample=True` + value |
 | `top_p` | both | `do_sample=True` + value |
 | `top_k` (extension) | both | Positive integer: `do_sample=True` + value |
-| `repetition_penalty` (extension) | both | Number above 0, passed on; also with greedy decoding |
-| Any of these left out | both | Not passed: the SDK's default (the model package's configuration). A parameter the model does not declare (`capabilities.generation_parameters`) gives 400 `unsupported_parameter`; `top_p` or `top_k` with `temperature: 0` gives 400. With speech output they act on the text part only; the speech keeps the SDK's own sampling, and there are no `audio_*` parameters |
+| `repetition_penalty` (extension) | both | Number above 0 (1.0 = none), passed on; also with greedy decoding |
+| `seed` | both | Integer, passed on. Accepted with greedy decoding too, where it has no effect |
+| `presence_penalty`, `frequency_penalty` | both | Number from −2 to 2 (0 = none, OpenAI meaning), passed on; also with greedy decoding. A model that does not declare them accepts only `0` (not passed) |
+| Any of these left out | both | Not passed: the SDK's default, the same for every model and not read from the model package: greedy decoding, `seed` 42, no penalties. A sampling parameter the request does not give is neutral; nothing carries over from an earlier request. A parameter the model does not declare (`capabilities.generation_parameters`) gives 400 `unsupported_parameter`; `top_p` or `top_k` with `temperature: 0` gives 400. With speech output they act on the text part only; the speech keeps the SDK's own sampling, and there are no `audio_*` parameters |
 | `tools`, `tool_choice`, `parallel_tool_calls` | both | Same-name SDK parameters. Requires `capabilities.tools` |
 | `response_format` (chat) / `text.format` (responses) | both | `text` (default), `json_object`, `json_schema`. Requires `capabilities.response_format` to list the type |
 | `stream` | both | SSE (below) |
@@ -52,8 +54,7 @@ The server listens on the LAN (`0.0.0.0`) by default and speaks HTTPS and plain 
 | `user`, `metadata` | both | Accepted, not used for generation |
 | `reasoning_effort` (chat) / `reasoning.effort` (responses) | both | `thinking`: omitted or `none` → off; `minimal`/`low`/`medium`/`high` → on (the models have only on/off). Requires `capabilities.thinking`. `reasoning.summary` only `auto`/`none` (reasoning is returned in full) |
 | `modalities`, `audio` | both | Speech output: `modalities: ["text","audio"]` with `audio: {"format": "wav"\|"pcm16", "voice": "default"?}` → `return_audio`; streaming uses `pcm16`. Requires `audio` in `capabilities.outputs`. Omitted or `["text"]` → text only |
-| `presence_penalty`, `frequency_penalty` | chat | Only `0` |
-| `logprobs`, `top_logprobs`, `seed`, `stop`, `logit_bias`, `prediction`, `service_tier`, `web_search_options` | chat | Only omitted/null/default; otherwise 400 `unsupported_parameter` |
+| `logprobs`, `top_logprobs`, `stop`, `logit_bias`, `prediction`, `service_tier`, `web_search_options` | chat | Only omitted/null/default; otherwise 400 `unsupported_parameter` |
 | any other field | both | 400 `unsupported_parameter` |
 
 ## Messages and content (chat)
@@ -121,7 +122,7 @@ System prompt: `instructions` (or a leading `system`/`developer` item) on the fi
 
 Over the context: 400 `context_length_exceeded`, or with `truncation: auto` the oldest whole turns are left out. An answer that reaches the end of the context ends as `incomplete` / `max_output_tokens`. The Web page never drops or rewrites anything: a full conversation stays readable and asks for a new chat.
 
-The Web page sends the Demo's recommended values (`web.generation`, `web.voice_generation`) with the changes made in its parameters panel: temperature, top_p, top_k and repetition_penalty, as far as the model declares them; an emptied field is not sent. The changes are remembered per model in that browser, for text and voice; in Voice Mode they act on the text part only. Voice Mode has its own limit, `WebConfig(voice_max_tokens=N)` (default none): it limits the text of the reply, and the speech of that text is finished. A `max_output_tokens` limit that is longer than the room is cut to the room (`count_tokens`).
+The Web page sends the Demo's recommended values (`web.generation`, `web.voice_generation`) with the changes made in its parameters panel: temperature, top_p, top_k, repetition_penalty, presence_penalty, frequency_penalty and seed, as far as the model declares them; an emptied field is not sent. The changes are remembered per model in that browser, for text and voice; in Voice Mode they act on the text part only. Voice Mode has its own limit, `WebConfig(voice_max_tokens=N)` (default none): it limits the text of the reply, and the speech of that text is finished. A `max_output_tokens` limit that is longer than the room is cut to the room (`count_tokens`).
 
 Saving: nothing is written to disk unless the request asks for it, with `store: true`, a `conversation`, or a
 `previous_response_id` (chat/completions never saves). A saved conversation keeps its text, media and, when the model
@@ -188,11 +189,36 @@ Response:
 
 Input exceeding `capabilities.max_input_tokens` returns 400 `context_length_exceeded`.
 
+## POST /v1/rerank
+
+Exposed only when serving a `RerankerModel` (default Demo port 7862). Only `POST /v1/rerank`, `GET /v1/models`, `GET /v1/models/{id}`, `GET /v1/edge_extension/model` and `GET /health` exist; LM and embedding endpoints return 404, and `web` is disallowed. OpenAI has no rerank endpoint: this is the Cohere / Jina format that vLLM, llama.cpp, LiteLLM, Dify and RAGFlow use. Stateless: nothing is written to disk.
+
+| Field | Required | Mapping |
+| --- | --- | --- |
+| `model` | yes | Must equal the served model id, else 404 `model_not_found` |
+| `query` | yes | Non-empty string (not only whitespace) |
+| `documents` | yes | Non-empty list of strings or `{"text": "..."}` objects (mixed is fine) |
+| `top_n` | no | Positive integer: return only the best N (all of them when N is larger). Omitted: every document |
+| `return_documents` | no | Boolean, default `false`; `true` adds `"document": {"text": ...}` to each result |
+| `instruction` (extension) | no | Replaces the model's default instruction (`capabilities.default_instruction`); empty or whitespace-only gives 400 |
+| `timings` (extension) | no | `true` adds `timings` (`source`, `queue_ms`, `score_ms`, `prompt_tokens`, `tokens_per_second`, `total_ms`, `http_overhead_ms`) |
+| any other field | — | 400 `unsupported_parameter` |
+
+Response:
+
+```json
+{"id":"rerank-…","model":"<id>",
+ "results":[{"index":1,"relevance_score":0.9821,"document":{"text":"…"}},{"index":0,"relevance_score":0.0132}],
+ "usage":{"prompt_tokens":312,"total_tokens":312}}
+```
+
+`results` are sorted by `relevance_score` (within `capabilities.score_range`, 0 to 1 for Qwen3-Reranker), highest first, equal scores by `index`; `index` is the document's position in the request. `prompt_tokens` counts every query + document pair with its template. A pair over `capabilities.max_input_tokens` (template and instruction included) rejects the whole request with 400 `context_length_exceeded` (`param: documents`; the message names the document); nothing is truncated. Other capabilities: `inputs`, `default_instruction`, `encoding_statistics`, `max_concurrency` (1).
+
 ## Extensions (`/v1/edge_extension/...`)
 
 | Endpoint | Notes |
 | --- | --- |
-| `GET /v1/edge_extension/model` | `{"id", "task": "lm"\|"embedding", "capabilities": {...}, "web": {display name, examples, generation parameters} \| null}` |
+| `GET /v1/edge_extension/model` | `{"id", "task": "lm"\|"embedding"\|"reranker", "capabilities": {...}, "web": {display name, examples, generation parameters} \| null}` |
 | `GET /v1/edge_extension/conversations` | Conversations of the caller, newest first: `id`, `title`, `updated_at`, `turns` |
 | `GET /v1/edge_extension/conversations/{id}/context` | Context usage: `used_tokens`, `usable_tokens`, `capacity`, `truncations` (turns dropped by `truncation: auto`), `active` |
 | `POST /v1/edge_extension/conversations/{id}/count_tokens` | `{"input", "instructions"?, "modalities"?, "audio"?, "reasoning"?, "tools"?}` as the next turn would send them; generates and saves nothing. `fits`: the input fits the usable context (nothing is reserved for the answer); `fits_alone`: it would fit a new conversation; `input_tokens`, `cached_tokens`, `usable_tokens`, `room_tokens` (the longest possible answer). `counted: false` and `fits: null` when the model has no `token_count` |

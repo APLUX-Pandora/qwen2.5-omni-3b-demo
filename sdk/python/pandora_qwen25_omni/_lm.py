@@ -20,7 +20,7 @@ _STATISTIC_KEYS = (
     'preprocess_ms', 'vision_invoke_ms', 'audio_invoke_ms_list',
     'lm_ttft_ms', 'decode_tokens_per_second', 'total_native_request_ms',
     'cached_tokens', 'prefill_tokens_per_second', 'vision_ms', 'audio_encode_ms',
-    'generation_config', 'sampling_execution',
+    'generation_config',
 )
 
 
@@ -282,12 +282,14 @@ class LanguageModel:
                       cache_query=True, cache_snapshot=True, cache_rebuild=True, cache_turn_rollback=True,
                       token_count=True, generation_statistics=True,
                       generation_parameters=[name for name in
-                          ('max_new_tokens','do_sample','temperature','top_p','top_k','repetition_penalty')
+                          ('max_new_tokens','do_sample','temperature','top_p','top_k','repetition_penalty',
+                           'presence_penalty','frequency_penalty','seed')
                           if name in values.get('generation_parameters', ())])
         return _freeze(values)
 
     def _options(self, max_new_tokens, do_sample, temperature, top_p, top_k,
-                 repetition_penalty, return_audio, thinking=False):
+                 repetition_penalty, return_audio, thinking=False, presence_penalty=None,
+                 frequency_penalty=None, seed=None):
         self._model._check()
         if thinking is not False:
             raise UnsupportedFeatureError('Thinking mode is not delivered by this model')
@@ -296,7 +298,8 @@ class LanguageModel:
         supported = self._model.capabilities.get('generation_parameters', ())
         for name, value in [('max_new_tokens', max_new_tokens), ('do_sample', do_sample),
                             ('temperature', temperature), ('top_p', top_p), ('top_k', top_k),
-                            ('repetition_penalty', repetition_penalty)]:
+                            ('repetition_penalty', repetition_penalty), ('presence_penalty', presence_penalty),
+                            ('frequency_penalty', frequency_penalty), ('seed', seed)]:
             if value is not None and name not in supported:
                 raise UnsupportedFeatureError('Native backend cannot control ' + name)
         if do_sample is not None and type(do_sample) is not bool:
@@ -314,6 +317,12 @@ class LanguageModel:
             raise InputError('top_p must be in (0,1]')
         if top_k is not None and (type(top_k) is not int or not 0 <= top_k <= 2147483647):
             raise InputError('top_k must be a nonnegative int32')
+        for name, value in [('presence_penalty', presence_penalty), ('frequency_penalty', frequency_penalty)]:
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                      or not math.isfinite(value) or not -2 <= value <= 2):
+                raise InputError(name + ' must be in [-2, 2]')
+        if seed is not None and (type(seed) is not int or not 0 <= seed <= 4294967295):
+            raise InputError('seed must be an int in [0, 4294967295]')
         return {name: value for name, value in {
             "max_new_tokens": max_new_tokens,
             "do_sample": do_sample,
@@ -321,24 +330,32 @@ class LanguageModel:
             "top_p": top_p,
             "top_k": top_k,
             "repetition_penalty": repetition_penalty,
+            "presence_penalty": presence_penalty,
+            "frequency_penalty": frequency_penalty,
+            "seed": seed,
         }.items() if value is not None}
 
     def generate(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
-                 top_p=None, top_k=None, repetition_penalty=None, thinking=False, return_audio=False,
+                 top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None,
+                 frequency_penalty=None, seed=None, thinking=False, return_audio=False,
                  past_key_values=None):
         with self.generate_stream(messages, max_new_tokens=max_new_tokens, do_sample=do_sample,
                                   temperature=temperature, top_p=top_p, top_k=top_k,
-                                  repetition_penalty=repetition_penalty, thinking=thinking,
+                                  repetition_penalty=repetition_penalty, presence_penalty=presence_penalty,
+                                  frequency_penalty=frequency_penalty, seed=seed, thinking=thinking,
                                   return_audio=return_audio, past_key_values=past_key_values) as stream:
             for _ in stream:
                 pass
             return stream.result
 
     def generate_stream(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
-                        top_p=None, top_k=None, repetition_penalty=None, thinking=False,
+                        top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None,
+                        frequency_penalty=None, seed=None, thinking=False,
                         return_audio=False, past_key_values=None):
         options = self._options(max_new_tokens, do_sample, temperature, top_p, top_k,
-                                repetition_penalty, return_audio, thinking=thinking)
+                                repetition_penalty, return_audio, thinking=thinking,
+                                presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
+                                seed=seed)
         messages = _messages(messages)
         cache = past_key_values
         if cache is not None and not isinstance(cache, DynamicCache):

@@ -36,8 +36,8 @@ arrive during generation.
 | Public entry | Use | Return | Example or detailed contract |
 | --- | --- | --- | --- |
 | `LanguageModel.from_pretrained(model_dir, *, runtime=None, max_concurrency=1)` | Load a local package | `LanguageModel` | [Text chat](../examples/python/text_chat.py), [Concurrent chat](../examples/python/concurrent_chat.py) |
-| `model.generate(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, thinking=False, return_audio=False, past_key_values=None)` | Generate a complete answer from ordered messages | `GenerationResult` | [Mixed image/audio](../examples/python/image_audio_chat.py) |
-| `model.generate_stream(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, thinking=False, return_audio=False, past_key_values=None)` | Consume answer increments from ordered messages | Managed stream with `stream.result` | [Streaming](#streaming-and-early-exit) |
+| `model.generate(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None)` | Generate a complete answer from ordered messages | `GenerationResult` | [Mixed image/audio](../examples/python/image_audio_chat.py) |
+| `model.generate_stream(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None)` | Consume answer increments from ordered messages | Managed stream with `stream.result` | [Streaming](#streaming-and-early-exit) |
 | `DynamicCache()` | Create an empty cache for explicit cross-turn reuse | `DynamicCache` | [Three-turn chat](../examples/python/kv_cache_chat.py) |
 | `cache.query()`, `cache.rebuild(*, system=None, retain_from_turn)` | Inspect cache usage or rebuild a suffix | Read-only mapping or new `DynamicCache` | [Context management](#context-management-and-snapshots) |
 | `cache.save(path)`, `DynamicCache.load(path, model)` | Save and restore a completed conversation | Read-only save metrics or new `DynamicCache` | [Context management](#context-management-and-snapshots) |
@@ -120,7 +120,10 @@ overrides apply only to that call.
 | `temperature` | Finite `int`/`float` or `None` | `None` resolves to `1.0`. Explicit values must be positive and require `do_sample=True`. | Scale the sampling distribution. |
 | `top_p` | Finite `int`/`float` or `None` | `None` resolves to `1.0`. Range `(0, 1]`; explicit values require `do_sample=True`. | Cumulative-probability filter. `1` disables filtering. |
 | `top_k` | `int` or `None` | `None` resolves to `0` (disabled). Range `0..2147483647`; explicit values require `do_sample=True`. | Ranked candidate filter. `0` disables filtering. |
-| `repetition_penalty` | Finite `int`/`float` or `None` | `None` resolves to `1.0` (disabled). Must be positive. | Penalize repetitions across the logical prompt, cached history and generated text. `1` disables the penalty. |
+| `repetition_penalty` | Finite `int`/`float` or `None` | `None` resolves to `1.0` (disabled). Must be positive. | Penalize every token in the penalty window (below). `1` disables the penalty. |
+| `presence_penalty` | Finite `int`/`float` or `None` | `None` resolves to `0.0` (disabled). Range `[-2, 2]`. | Subtract a fixed amount from generated tokens in the penalty window (OpenAI semantics). |
+| `frequency_penalty` | Finite `int`/`float` or `None` | `None` resolves to `0.0` (disabled). Range `[-2, 2]`. | Subtract an amount per occurrence of generated tokens in the penalty window (OpenAI semantics). |
+| `seed` | `int` or `None` | `None` resolves to `42`. Range `0..4294967295`. | Random seed for `do_sample=True`; the same seed and input give the same text. Ignored by greedy decoding. |
 | `thinking` | `bool` | `False`. This model accepts only `False`. | `True` raises `UnsupportedFeatureError`. Result `thinking` remains `""`. |
 | `return_audio` | `bool` | `False`. This model accepts only `False`. | `True` raises `UnsupportedFeatureError`. Result audio remains `None`. |
 | `past_key_values` | This SDK's `DynamicCache` or `None` | `None` starts an independent request. | Pass a cache explicitly for cross-turn reuse. |
@@ -128,7 +131,13 @@ overrides apply only to that call.
 Booleans are rejected for numeric controls. Explicit `temperature`, `top_p` or
 `top_k` with effective `do_sample=False` raises `InputError`, even when the
 explicit value matches its default. Set `do_sample=True` on the same call.
-Repetition penalty also applies to greedy decoding. Omitted or `None` sampling arguments always resolve to the fixed universal
+Penalties also apply to greedy decoding: the logits are penalized before the
+argmax. The penalty window is the last 64 tokens of the request's full input
+(system prompt, cached history, this turn, chat template tokens and media
+placeholders) followed by the tokens generated so far; `repetition_penalty`
+counts every token in it, `presence_penalty` and `frequency_penalty` only the
+generated ones. Each call starts from its own seed and an empty window, so the
+same request gives the same text alone or alongside concurrent requests. Omitted or `None` sampling arguments always resolve to the fixed universal
 greedy defaults (`default_do_sample=False`, `default_temperature=1.0`,
 `default_top_p=1.0`, `default_top_k=0`, `default_repetition_penalty=1.0`) and
 unlimited output length (`default_max_new_tokens=None`) in `model.capabilities`;
