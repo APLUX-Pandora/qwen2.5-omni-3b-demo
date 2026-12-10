@@ -7,3 +7,5 @@ The SDK includes the Qualcomm QNN runtime and its vendor license and third-party
 This software is based in part on the work of the Independent JPEG Group.
 
 The SDK statically links OpenSSL (libcrypto), licensed under Apache-2.0. See OpenSSL-NOTICE.txt for copyright notices and Apache-2.0.txt for the license.
+
+The SDK dynamically links system FFmpeg libraries (libavformat, libavcodec, libavutil, libswscale), licensed under LGPL-2.1-or-later as a system prerequisite (not bundled).

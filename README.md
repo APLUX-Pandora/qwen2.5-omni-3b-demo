@@ -91,12 +91,12 @@ with LanguageModel.from_pretrained("models") as model:
     print(result.text)
 ```
 
-Omitting `max_new_tokens` and sampling arguments uses the SDK defaults (greedy decoding and unlimited length until EOS or the context limit). Pass `max_concurrency=N` to `from_pretrained()` to serve concurrent sessions on one loaded model; see [Python API](sdk/PYTHON_API.md) and [concurrent_chat.py](examples/python/concurrent_chat.py).
+Omitting `max_new_tokens` and sampling arguments uses the SDK defaults (greedy decoding and unlimited length until EOS or the context limit). Pass `max_concurrency=N` to `from_pretrained()` to serve concurrent sessions on one loaded model; see [Python API](sdk/PYTHON_API.md) and [06_concurrency.py](examples/python/06_concurrency.py).
 
 Run the text example from the repository root:
 
 ```bash
-python examples/python/text_chat.py
+python examples/python/01_text_chat.py
 ```
 
 More in the [Python API](sdk/PYTHON_API.md) and [examples](examples/README.md).

@@ -1,6 +1,6 @@
 # Qwen2.5-Omni-3B SDK
 
-Load the encrypted Qwen2.5-Omni-3B model and generate text from ordered text, image, and audio messages.
+Load the encrypted Qwen2.5-Omni-3B model and generate text from ordered text, image, audio, and local video messages.
 
 ## What's included
 

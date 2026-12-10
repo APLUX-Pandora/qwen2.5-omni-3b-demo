@@ -4,15 +4,15 @@
 
 | Example | What it shows |
 | --- | --- |
-| [python/text_chat.py](python/text_chat.py) | Ask a text question. |
-| [python/image_chat.py](python/image_chat.py) | Ask a question about a red square, then compare it with a blue circle. |
-| [python/audio_chat.py](python/audio_chat.py) | Ask about the weather and suggested activity in the WAV recording. |
-| [python/image_audio_chat.py](python/image_audio_chat.py) | Send two images, a WAV recording, and text in an ordered user message. |
-| [python/kv_cache_chat.py](python/kv_cache_chat.py) | Reuse one `DynamicCache` across three turns. Pass one new question each time. |
-| [python/concurrent_chat.py](python/concurrent_chat.py) | Run concurrent streaming turns across isolated `DynamicCache` sessions on one loaded model (`max_concurrency=2`). |
+| [python/01_text_chat.py](python/01_text_chat.py) | Ask a text question and stream a text reply. |
+| [python/02_image_chat.py](python/02_image_chat.py) | Ask a question about a red square, then compare it with a blue circle. |
+| [python/03_audio_chat.py](python/03_audio_chat.py) | Ask about the weather and suggested activity in the WAV recording. |
+| [python/04_video_chat.py](python/04_video_chat.py) | Probe a local video clip, ask an audiovisual question, preprocess a time slice, count tokens, and query the slice. |
+| [python/05_multi_turn.py](python/05_multi_turn.py) | Reuse one `DynamicCache` across three turns, inspect context usage (`system_tokens` / `turn_tokens`), and reset context with `reset()`. |
+| [python/06_concurrency.py](python/06_concurrency.py) | Run concurrent streaming turns across isolated `DynamicCache` sessions on one loaded model (`max_concurrency=2`). |
 | [c/infer_tensors.c](c/infer_tensors.c) | Prepare input tensors, generate text, and read the result through the C ABI. |
 
-The media examples use the geometric images and English speech in [assets](assets/).
+The media examples use the geometric images, English speech, and video clip in [assets](assets/).
 
 ## Before you run
 
@@ -20,26 +20,27 @@ Complete [Install](../README.md#1-install) and [Get the model](../README.md#2-ge
 
 ## Python examples
 
-### text_chat.py
+### 01_text_chat.py
 
-Ask a text question.
+Ask a text question and stream a text reply.
 
 ```bash
-python examples/python/text_chat.py
+python examples/python/01_text_chat.py
 ```
 
 Output:
 
 ```text
-我是来自阿里云的超大规模语言模型，我叫通义千问。
+Generate: 我是来自阿里云的超大规模语言模型，我叫通义千问。
+Stream: 端侧推理可以减少数据传输，降低网络延迟，提高计算效率，同时保护用户隐私。
 ```
 
-### image_chat.py
+### 02_image_chat.py
 
 Ask a question about a red square, then compare it with a blue circle.
 
 ```bash
-python examples/python/image_chat.py
+python examples/python/02_image_chat.py
 ```
 
 Output:
@@ -49,12 +50,12 @@ Single image: 这个图形是红色的，形状是一个正方形。如果还有
 Two images: 第一张图片里是红色的正方形，第二张图片里是蓝色的圆形。如果还有啥疑问，尽管跟我说哈。
 ```
 
-### audio_chat.py
+### 03_audio_chat.py
 
 Ask about the weather and suggested activity in the WAV recording.
 
 ```bash
-python examples/python/audio_chat.py
+python examples/python/03_audio_chat.py
 ```
 
 Output:
@@ -63,26 +64,31 @@ Output:
 The weather is sunny today. The speaker suggests taking a walk in the park. If you want to know more about the park or the weather, feel free to ask.
 ```
 
-### image_audio_chat.py
+### 04_video_chat.py
 
-Send two images, a WAV recording, and text in an ordered user message.
+Probe container metadata with `inspect_video()`, ask a question about the full audiovisual clip (`examples/assets/shapes_speech.mp4`), then decode a `[start_s, end_s]` slice (`2.0s–4.0s`) with `preprocess_video(..., include_frames=True)`, check the token budget with `count_tokens()`, and query the slice with `use_audio=False`.
 
 ```bash
-python examples/python/image_audio_chat.py
+python examples/python/04_video_chat.py
 ```
 
 Output:
 
 ```text
-第一张图是红色的正方形，第二张图是蓝色的圆形。嗯，那音频里的英文是：The weather is sunny today. Let's take a walk in the park.如果还有啥想聊的，随时跟我说哈。
+Inspect: mp4 h264 448x448 duration=4.00s has_audio=True
+Full video: The video shows a red square and a blue circle. The speaker says, "The weather is so nice today. Let's take a walk in the park." If you have any other questions about the video or the speaker, feel free to ask.
+frames=4 units=2 video_preprocess_ms=21.8
+Preprocess [2s..4s]: frames=4 units=2 est_video_tokens=512 shape=(4, 448, 448, 3) bucket=square
+Token plan: input_tokens=571 video_tokens=512 fits=True
+Sliced answer: There's a blue circle in this clip. It's just a simple blue circle on a white background. If you have any other questions about it, feel free to ask.
 ```
 
-### kv_cache_chat.py
+### 05_multi_turn.py
 
-Reuse one `DynamicCache` across three turns. Pass one new question each time.
+Reuse one `DynamicCache` across three turns, inspect per-turn context usage with `query()`, and clear the cache with `reset()`.
 
 ```bash
-python examples/python/kv_cache_chat.py
+python examples/python/05_multi_turn.py
 ```
 
 Output:
@@ -94,14 +100,17 @@ User: 我叫什么？
 Assistant: 你叫小秦。
 User: 用英文回答上一题。
 Assistant: My name is Xiao Qin.
+Context: turns=3 used=82 system=11 turn_tokens=[29, 19, 23] remaining=8078
+After reset: turns=0 used=0 system=0 turn_tokens=[]
+After reset answer: 您叫“用户”。
 ```
 
-### concurrent_chat.py
+### 06_concurrency.py
 
 Run concurrent streaming turns across two isolated `DynamicCache` sessions on one loaded model (`max_concurrency=2`).
 
 ```bash
-python examples/python/concurrent_chat.py
+python examples/python/06_concurrency.py
 ```
 
 Output:

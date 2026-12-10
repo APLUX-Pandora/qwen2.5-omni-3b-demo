@@ -45,7 +45,7 @@ def main():
     # SDK defaults: greedy decoding and unlimited output length (0 -> WebConfig(max_tokens=None)).
     web = WebConfig(
         title="Qwen2.5-Omni 3B",
-        description="Text chat with up to eight images and one audio clip per message; text replies.",
+        description="Text chat with images, audio, and local video (frames + audio track); text replies.",
         max_tokens=args.max_tokens or None,
         examples=[
             {"title": "Text chat", "text": "Introduce yourself in two sentences."},
@@ -54,6 +54,8 @@ def main():
             {"title": "Compare two images", "text": "Name the colour and shape in each image, in order.",
              "media": [str(ASSETS / "first-red-square.png"), str(ASSETS / "second-blue-circle.png")]},
             {"title": "Audio question", "text": "What does the speaker say?", "media": [str(ASSETS / "speech.wav")]},
+            {"title": "Video question", "text": "Describe the shapes shown in the video and what the speaker says.",
+             "media": [str(ASSETS / "shapes_speech.mp4")]},
         ],
     )
     with LanguageModel.from_pretrained(args.models, max_concurrency=args.max_concurrency) as model:

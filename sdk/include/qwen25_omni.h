@@ -6,7 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define Q25O_SDK_VERSION "1.2.1"
+#define Q25O_SDK_VERSION "1.3.0"
 #define Q25O_ABI_VERSION 1u
 typedef uint64_t q25o_handle;
 typedef struct {uint32_t struct_size;uint32_t abi_version;const char* data;uint64_t size;} q25o_json_options;
@@ -50,6 +50,8 @@ int32_t q25o_request_create(q25o_handle,const q25o_json_options*,q25o_handle*);
    max_new_tokens. Returns a JSON token plan with fits; does not run inference
    or change the cache. The caller frees the JSON with q25o_buffer_free. */
 int32_t q25o_model_count(q25o_handle,const q25o_json_options*,char**);
+int32_t q25o_video_inspect(q25o_handle,const q25o_json_options*,char**);
+int32_t q25o_video_preprocess(q25o_handle,const q25o_json_options*,char**,q25o_handle*);
 /* Caches are tied to one model and process. Close caches before their model. */
 int32_t q25o_cache_create(q25o_handle model,q25o_handle* cache);
 /* Return idle cache validity, turn count and usage as caller-owned JSON. */
@@ -66,6 +68,9 @@ int32_t q25o_cache_load(q25o_handle,const q25o_json_options*,q25o_handle*);
    Returns a new owned cache on the same model; the source stays intact.
    Close each cache separately with q25o_cache_close. */
 int32_t q25o_cache_fork(q25o_handle,const q25o_json_options*,q25o_handle*);
+/* Clear conversation state (including system prompt) without touching NPU.
+   Restores valid=true on an invalidated cache. Returns Q25O_BUSY while active. */
+int32_t q25o_cache_reset(q25o_handle cache);
 int32_t q25o_cache_close(q25o_handle cache);
 int32_t q25o_request_plan(q25o_handle request,char**);
 /* Callback runs on the model worker and borrows data only for this call.

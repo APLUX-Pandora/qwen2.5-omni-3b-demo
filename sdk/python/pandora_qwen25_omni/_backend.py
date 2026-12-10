@@ -55,6 +55,13 @@ class _Options(C.Structure):
                 ("data", C.c_char_p), ("size", C.c_uint64)]
 
 
+class _TensorView(C.Structure):
+    _fields_ = [("struct_size", C.c_uint32), ("dtype", C.c_uint32),
+                ("rank", C.c_uint32), ("reserved", C.c_uint32),
+                ("name", C.c_char_p), ("data", C.c_void_p),
+                ("nbytes", C.c_uint64), ("shape", C.c_uint64 * 4)]
+
+
 _Callback = C.CFUNCTYPE(C.c_int32, C.c_void_p, C.c_uint64, C.c_void_p)
 
 
@@ -82,8 +89,10 @@ class _Native:
             "model_open": [C.c_void_p, O, C.POINTER(H)], "model_query": [H, P], "model_close": [H],
             "cache_save": [H,O,P], "cache_load": [H,O,C.POINTER(H)], "model_count": [H,O,P], "cache_fork": [H,O,C.POINTER(H)],
             "request_create": [H, O, C.POINTER(H)], "request_plan": [H,P],
-            "cache_create": [H,C.POINTER(H)], "cache_query": [H,P], "cache_close": [H], "request_execute": [H, _Callback, C.c_void_p],
+            "cache_create": [H,C.POINTER(H)], "cache_query": [H,P], "cache_reset": [H], "cache_close": [H], "request_execute": [H, _Callback, C.c_void_p],
             "request_cancel": [H], "request_result": [H, P], "request_release": [H],
+            "video_inspect": [H, O, P], "video_preprocess": [H, O, P, C.POINTER(H)],
+            "batch_tensor": [H, C.c_uint32, C.POINTER(_TensorView)], "batch_close": [H],
         }
         for name, args in signatures.items():
             f = getattr(self.lib, "q25o_" + name); f.argtypes, f.restype = args, C.c_int32
@@ -181,8 +190,61 @@ class _Model:
         values = self._request_values(messages, past_key_values, **options)
         return _Stream(self, values, past_key_values)
 
-    def count_tokens(self, *, messages, past_key_values=None, max_new_tokens=None):
-        values = self._request_values(messages, past_key_values, max_new_tokens=max_new_tokens)
+    def inspect_video(self, path):
+        self._check()
+        payload = {"path": _local_path(path, "video file")}
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        opts = _Options(C.sizeof(_Options), 1, data, len(data))
+        result = C.c_void_p()
+        try:
+            self._native.call("video_inspect", self._handle, C.byref(opts), C.byref(result))
+            return json.loads(C.string_at(result).decode("utf-8"))
+        finally:
+            if result.value:
+                self._native.lib.q25o_buffer_free(result)
+
+    def preprocess_video(self, path, *, video_options=None, include_frames=False):
+        self._check()
+        if type(include_frames) is not bool:
+            raise InputError("include_frames must be a boolean")
+        payload = {"path": _local_path(path, "video file"), "include_frames": include_frames}
+        if video_options is not None:
+            payload["video_options"] = video_options
+        try:
+            data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise InputError("Invalid video_options encoding") from exc
+        opts = _Options(C.sizeof(_Options), 1, data, len(data))
+        result = C.c_void_p()
+        batch = C.c_uint64(0)
+        try:
+            self._native.call("video_preprocess", self._handle, C.byref(opts), C.byref(result),
+                              C.byref(batch) if include_frames else None)
+            meta = json.loads(C.string_at(result).decode("utf-8"))
+            frames = None
+            if include_frames and batch.value:
+                import numpy as np
+                view = _TensorView()
+                self._native.call("batch_tensor", batch.value, C.c_uint32(0), C.byref(view))
+                shape = tuple(int(view.shape[i]) for i in range(view.rank))
+                raw = C.string_at(view.data, view.nbytes)
+                frames = np.frombuffer(raw, dtype=np.uint8).reshape(shape).copy()
+            return meta, frames
+        finally:
+            if result.value:
+                self._native.lib.q25o_buffer_free(result)
+            if batch.value:
+                try:
+                    self._native.call("batch_close", batch.value)
+                except BaseException:
+                    pass
+
+
+    def count_tokens(self, *, messages, past_key_values=None, max_new_tokens=None, video_options=None):
+        extra = {"max_new_tokens": max_new_tokens}
+        if video_options is not None:
+            extra["video_options"] = video_options
+        values = self._request_values(messages, past_key_values, **extra)
         try:
             data = json.dumps(values, ensure_ascii=False, allow_nan=False).encode('utf-8')
         except (TypeError, ValueError) as exc:
@@ -225,6 +287,8 @@ class _Cache:
         self._model._check()
     def query(self):
         self._check(); return _freeze(self._native.query("cache_query", self._handle))
+    def reset(self):
+        self._check(); self._native.call("cache_reset", self._handle)
     @classmethod
     def _from_handle(cls,model,handle):
         obj=object.__new__(cls)

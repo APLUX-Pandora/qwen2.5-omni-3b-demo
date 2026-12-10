@@ -24,5 +24,11 @@
     "source": "Project-authored geometric illustration",
     "content": "blue circle",
     "creation": "Pillow drawing; no evaluation-set image copied"
+  },
+  "shapes_speech.mp4": {
+    "source": "Project-authored audiovisual clip composed from first-red-square.png (0-2s), second-blue-circle.png (2-4s), and speech.wav",
+    "content": "4s 448x448 H.264 video (red square then blue circle) with mono 16 kHz AAC speech track",
+    "creation": "FFmpeg mux of existing project-authored assets; no external copyrighted media",
+    "sha256": "a9eab66e6fc7b02056916ee092d265c7254e274d0fb30b5e113cfcc86b36241f"
   }
 }

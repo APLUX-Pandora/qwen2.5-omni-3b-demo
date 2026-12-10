@@ -3,8 +3,8 @@
 Start the server with concurrency enabled first:
     sh openai/start.sh --no-web --max-concurrency 2
 """
-from concurrent.futures import ThreadPoolExecutor
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 from openai import OpenAI
 

@@ -30,11 +30,13 @@ For tensor input, open a processor, prepare a batch, and create the request from
 | `pandora_runtime_last_error` | Read the last Runtime error on this thread | Borrowed message |
 | `q25o_upstream_api_revision` | Report the native tensor API revision | Revision number |
 | `q25o_model_open`, `q25o_model_query`, `q25o_model_close` | Open the model, read capabilities and state, or close it | Status |
+| `q25o_video_inspect` | Probe local video container metadata (`path`, `format`, `codec`, `width`, `height`, `fps`, `duration_s`, `frame_count`, `keyframe_count`, `has_audio`, `size_bytes`, `probe_ms`) without pixel decoding. |
+| `q25o_video_preprocess` | Plan and decode video frames according to `video_options` (`sampling`, `fps`, `max_frames`, `min_frames`, `start_s`, `end_s`, `use_audio`); when `include_frames` is `true`, returns a batch handle with a `Q25O_U8` tensor `frames` of shape `[N, H, W, 3]` (read via `q25o_batch_tensor`, free via `q25o_batch_close`). Unsupported keys return `Q25O_UNSUPPORTED`; invalid ranges or audio > 20.0 s return `Q25O_INPUT`. |
 | `q25o_model_count`, `q25o_model_count_tensors` | Check token budget for messages or prepared tensors | Status |
 | `q25o_processor_open`, `q25o_processor_close` | Open or close a processor for tokenization and media preprocessing | Status |
 | `q25o_processor_template`, `q25o_processor_decode` | Render/tokenize messages or decode token IDs | Status |
 | `q25o_processor_process`, `q25o_batch_tensor`, `q25o_batch_close` | Prepare, inspect, and release an input tensor batch | Status |
-| `q25o_cache_create`, `q25o_cache_query`, `q25o_cache_close` | Create, inspect, or close one model's cache | Status |
+| `q25o_cache_create`, `q25o_cache_query`, `q25o_cache_reset`, `q25o_cache_close` | Create, inspect, reset, or close one model's cache | Status |
 | `q25o_cache_save`, `q25o_cache_load`, `q25o_cache_fork` | Save an idle completed cache, restore a cache, or rebuild a suffix into a separate cache | Status |
 | `q25o_request_create`, `q25o_request_create_tensors`, `q25o_request_plan` | Create a request from messages or tensors and inspect its token plan | Status |
 | `q25o_request_execute`, `q25o_request_cancel`, `q25o_request_result`, `q25o_request_release` | Execute, cancel, read the result, and release the request | Status |
@@ -106,11 +108,11 @@ Count calls report `fits` for the requested output budget.
 
 | Function | Fields |
 | --- | --- |
-| `q25o_model_query` | Model capabilities in `inputs`, `outputs`, `multi_turn`, `cross_turn_cache`, `cache_seed_history`, `cache_query`, `cache_snapshot`, `cache_rebuild`, `cache_turn_rollback`, `thinking`, `thinking_history`, `default_system_prompt`, `token_count`, `generation_statistics`, `text_streaming`, `max_images_per_message`, `max_audio_per_message`, `mixed_image_audio`, `multimodal_messages`, `generation_parameters`, `use_cache_values`, and `do_sample_values`. The loaded model reports `target`, `lm_shards`, `position_revision`, `encrypted_graphs_required`, `context_capacity`, `context_usable_tokens`, and `context_buckets`. Generation defaults use the `default_` prefix. The worker reports `cpu_ids`, `model_worker_tid`, `worker_observed_cpu_ids`, and `worker_affinity_match`. |
+| `q25o_model_query` | Model capabilities in `inputs`, `outputs`, `multi_turn`, `cross_turn_cache`, `cache_seed_history`, `cache_query`, `cache_snapshot`, `cache_rebuild`, `cache_reset`, `cache_turn_rollback`, `thinking`, `thinking_history`, `default_system_prompt`, `token_count`, `generation_statistics`, `text_streaming`, `max_images_per_message`, `max_audio_per_message`, `max_video_per_message`, `video_formats`, `video_preprocessing`, `mixed_image_audio`, `multimodal_messages`, `generation_parameters`, `use_cache_values`, and `do_sample_values`. The loaded model reports `target`, `lm_shards`, `position_revision`, `encrypted_graphs_required`, `max_concurrency`, `context_capacity`, `context_usable_tokens`, and `context_buckets`. Generation defaults use the `default_` prefix. The worker reports `cpu_ids`, `model_worker_tid`, `worker_observed_cpu_ids`, and `worker_affinity_match`. |
 | `q25o_request_plan` | Integer `input_tokens`, `cached_tokens`, `new_prefill_tokens`, `context_capacity`, and `context_usable_tokens`. Read before executing the request. |
 | `q25o_model_count`, `q25o_model_count_tensors` | Plan fields plus `media_tokens`, `image_tokens`, `audio_tokens`, `reserved_output_tokens`, and boolean `fits`. The message path also returns `image_count`, `audio_count`, `vision_buckets`, `vision_bucket`, and `prefix_tokens`. |
 | `q25o_request_result` | `text` (newly generated text), `sequences` (input and generated token IDs), `finish_reason` (`stop`, `length`, or `cancelled`), and `statistics` (object). |
-| `q25o_cache_query` | `valid`, `turns`, `logical_history_tokens`, `pending_eos_tokens`, backend occupancy `n_past`, `context_capacity`, `context_usable_tokens`, `remaining_tokens`, `history_bytes`, `kv_logical_payload_bytes` and `kv_capacity_logical_payload_bytes`. `snapshot_restore` holds restore diagnostics when available. |
+| `q25o_cache_query` | `valid`, `turns`, `logical_history_tokens`, `system_tokens`, `turn_tokens` (array of per-turn token counts from oldest to newest satisfying `system_tokens + sum(turn_tokens) == logical_history_tokens`), `pending_eos_tokens`, backend occupancy `n_past`, `context_capacity`, `context_usable_tokens`, `remaining_tokens`, `history_bytes`, `kv_logical_payload_bytes` and `kv_capacity_logical_payload_bytes`. `snapshot_restore` holds restore diagnostics when available. |
 | `q25o_cache_save` | `path`, `total_bytes`, `save_ms`, `turns`, `n_past`, and `history_tokens`. |
 | `q25o_processor_template` | `text` (rendered template) and `input_ids` (integer token array). |
 | `q25o_processor_decode` | Array of strings, one per input sequence. |
@@ -137,6 +139,12 @@ snapshot returns `Q25O_INPUT`. Both saving and loading require the model directo
 `SHA256SUMS` file. If it is missing or unreadable, the operation returns `Q25O_RESOURCE`.
 Snapshots contain private conversation data. Keep the directory intact in a
 private location and load snapshots from trusted sources.
+
+Reset (`q25o_cache_reset`) requires an idle, open cache and clears the entire
+conversation (including the system prompt and all turns) immediately without
+invoking the NPU, restoring `valid=true` on an invalidated cache. With
+`max_concurrency > 1`, it clears only the target cache's slot without affecting
+other active sessions. Calling it during an active request returns `Q25O_BUSY`.
 
 Fork requires an idle, valid cache and a nonnegative `retain_from_turn` index
 (`0 <= retain_from_turn <= turns`; equal to `turns` retains zero turns). Omitting

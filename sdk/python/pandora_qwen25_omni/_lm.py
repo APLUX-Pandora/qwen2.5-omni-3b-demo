@@ -17,7 +17,7 @@ _STATISTIC_KEYS = (
     'context_capacity', 'context_usable_tokens', 'new_prefill_tokens',
     'cached_tokens_before', 'cached_tokens_after', 'pending_eos_prepended',
     'generated_tokens', 'generated_tokens_including_eos', 'mrope_grid_count',
-    'preprocess_ms', 'vision_invoke_ms', 'audio_invoke_ms_list',
+    'preprocess_ms', 'vision_ms', 'vision_invoke_ms', 'video_preprocess_ms', 'video_count', 'video_frames', 'video_units', 'video_tokens', 'video_preprocess_observed_cpus', 'audio_invoke_ms_list',
     'lm_ttft_ms', 'decode_tokens_per_second', 'total_native_request_ms',
     'cached_tokens', 'prefill_tokens_per_second', 'vision_ms', 'audio_encode_ms',
     'generation_config',
@@ -40,6 +40,26 @@ class GenerationResult:
             and not (key in ('vision_invoke_ms', 'audio_invoke_ms_list') and not self.statistics[key])
         }
         object.__setattr__(self, 'statistics', _freeze(values))
+
+
+@dataclass(frozen=True)
+class VideoPreprocessResult:
+    metadata: object
+    bucket: str
+    frame_width: int
+    frame_height: int
+    frame_count: int
+    visual_units: int
+    estimated_video_tokens: int
+    has_audio: bool
+    audio_included: bool
+    estimated_audio_tokens: int
+    effective_start_s: float
+    effective_end_s: float
+    timestamps_s: tuple
+    frame_indices: tuple
+    timings: object
+    frames: object = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +126,8 @@ class DynamicCache:
                 return _freeze({
                     'turns': 0,
                     'logical_history_tokens': 0,
+                    'system_tokens': 0,
+                    'turn_tokens': (),
                     'context_capacity': 0,
                     'context_usable_tokens': 0,
                     'remaining_tokens': 0,
@@ -115,11 +137,23 @@ class DynamicCache:
             return _freeze({
                 'turns': native['turns'],
                 'logical_history_tokens': native['logical_history_tokens'],
+                'system_tokens': native['system_tokens'],
+                'turn_tokens': native['turn_tokens'],
                 'context_capacity': native['context_capacity'],
                 'context_usable_tokens': native['context_usable_tokens'],
                 'remaining_tokens': native['remaining_tokens'],
                 'valid': bool(native['valid'] and self._valid),
             })
+
+    def reset(self):
+        """Clear conversation state (including system prompt) without touching NPU."""
+        with self._lock:
+            self._check()
+            if self._active:
+                raise BusyError('Cache has an active operation')
+            if self._cache is not None:
+                self._cache.reset()
+            self._valid = True
 
     def save(self, path):
         """Save a completed cache to a new private local directory."""
@@ -173,7 +207,70 @@ class DynamicCache:
         self.close()
 
 
-def _messages(messages):
+
+_VIDEO_OPTIONS_KEYS = frozenset({'sampling', 'fps', 'max_frames', 'min_frames', 'start_s', 'end_s', 'use_audio'})
+
+
+def _validate_video_options(video_options, base=None):
+    if video_options is None:
+        return None
+    if not isinstance(video_options, dict):
+        raise InputError('video_options must be a dict')
+    for key in video_options:
+        if key not in _VIDEO_OPTIONS_KEYS:
+            raise UnsupportedFeatureError(f'Unsupported video_options key: {key}')
+    out = {}
+    if 'sampling' in video_options and video_options['sampling'] is not None:
+        val = video_options['sampling']
+        if not isinstance(val, str) or val not in ('fps', 'uniform', 'keyframes'):
+            raise InputError('video_options.sampling must be one of fps, uniform, keyframes')
+        out['sampling'] = val
+    if 'fps' in video_options and video_options['fps'] is not None:
+        val = video_options['fps']
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or not (0.05 <= val <= 60.0):
+            raise InputError('video_options.fps must be in [0.05, 60.0]')
+        out['fps'] = float(val)
+    max_f = base.get('max_frames', 16) if base else 16
+    if 'max_frames' in video_options and video_options['max_frames'] is not None:
+        val = video_options['max_frames']
+        if type(val) is not int or not (2 <= val <= 32):
+            raise InputError('video_options.max_frames must be an integer in [2, 32]')
+        max_f = val
+        out['max_frames'] = val
+    min_f = base.get('min_frames', 2) if base else 2
+    if 'min_frames' in video_options and video_options['min_frames'] is not None:
+        val = video_options['min_frames']
+        if type(val) is not int or not (1 <= val <= 32):
+            raise InputError('video_options.min_frames must be an integer in [1, 32]')
+        min_f = val
+        out['min_frames'] = val
+    if min_f > max_f:
+        raise InputError('video_options.min_frames cannot exceed max_frames')
+    start_s = base.get('start_s') if base else None
+    if 'start_s' in video_options and video_options['start_s'] is not None:
+        val = video_options['start_s']
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0:
+            raise InputError('video_options.start_s must be >= 0')
+        start_s = float(val)
+        out['start_s'] = start_s
+    end_s = base.get('end_s') if base else None
+    if 'end_s' in video_options and video_options['end_s'] is not None:
+        val = video_options['end_s']
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
+            raise InputError('video_options.end_s must be > 0')
+        end_s = float(val)
+        out['end_s'] = end_s
+    if start_s is not None and end_s is not None and end_s <= start_s:
+        raise InputError('video_options.end_s must be greater than start_s')
+    if 'use_audio' in video_options and video_options['use_audio'] is not None:
+        val = video_options['use_audio']
+        if type(val) is not bool:
+            raise InputError('video_options.use_audio must be a boolean')
+        out['use_audio'] = val
+    return out
+
+
+def _messages(messages, video_options=None):
     if not isinstance(messages, (list, tuple)) or not messages:
         raise InputError('messages must be a nonempty ordered sequence')
     result, expected = [], 'user'
@@ -197,15 +294,27 @@ def _messages(messages):
             content = [{'type': 'text', 'text': content}]
         if not isinstance(content, (list, tuple)):
             raise InputError('Expected text or ordered typed content')
-        parts, images, audios = [], 0, 0
+        parts, images, audios, videos = [], 0, 0, 0
         for part in content:
             if not isinstance(part, dict):
                 raise InputError('Expected a typed content item')
             kind = part.get('type')
             if kind == 'video':
-                raise UnsupportedFeatureError('Video input is not delivered by this model')
+                extra = set(part) - {'type', 'video', 'video_options'}
+                if extra or 'video' not in part:
+                    raise InputError('Expected type="video", video path, and optional video_options')
+                if role != 'user':
+                    raise InputError('Media belongs in user messages')
+                videos += 1
+                if videos > 1:
+                    raise InputError('At most one video per user message')
+                item = {'type': 'video', 'video': part['video']}
+                if 'video_options' in part and part['video_options'] is not None:
+                    item['video_options'] = _validate_video_options(part['video_options'], base=video_options)
+                parts.append(item)
+                continue
             if kind not in ('text', 'image', 'audio') or set(part) != {'type', kind}:
-                raise InputError('Expected type and its matching text/image/audio field')
+                raise InputError('Expected type and its matching text/image/audio/video field')
             value = part[kind]
             if kind == 'text':
                 if not isinstance(value, str) or '<|' in value:
@@ -276,10 +385,10 @@ class LanguageModel:
         values.update(api='LM v2', outputs=['text'], audio_output=False, multi_turn=True,
                       cache_seed_history=True, thinking=False, thinking_history='upstream',
                       default_system_prompt=values.get('default_system_prompt', 'You are a helpful assistant.'),
-                      audio_streaming=False, video_input=False,
+                      audio_streaming=False, video_input=True,
                       streaming=bool(values.get('text_streaming')), cross_turn_cache=True,
                       max_concurrency=int(values.get('max_concurrency', 1)),
-                      cache_query=True, cache_snapshot=True, cache_rebuild=True, cache_turn_rollback=True,
+                      cache_query=True, cache_snapshot=True, cache_rebuild=True, cache_reset=True, cache_turn_rollback=True,
                       token_count=True, generation_statistics=True,
                       generation_parameters=[name for name in
                           ('max_new_tokens','do_sample','temperature','top_p','top_k','repetition_penalty',
@@ -338,12 +447,13 @@ class LanguageModel:
     def generate(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
                  top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None,
                  frequency_penalty=None, seed=None, thinking=False, return_audio=False,
-                 past_key_values=None):
+                 past_key_values=None, video_options=None):
         with self.generate_stream(messages, max_new_tokens=max_new_tokens, do_sample=do_sample,
                                   temperature=temperature, top_p=top_p, top_k=top_k,
                                   repetition_penalty=repetition_penalty, presence_penalty=presence_penalty,
                                   frequency_penalty=frequency_penalty, seed=seed, thinking=thinking,
-                                  return_audio=return_audio, past_key_values=past_key_values) as stream:
+                                  return_audio=return_audio, past_key_values=past_key_values,
+                                  video_options=video_options) as stream:
             for _ in stream:
                 pass
             return stream.result
@@ -351,12 +461,15 @@ class LanguageModel:
     def generate_stream(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
                         top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None,
                         frequency_penalty=None, seed=None, thinking=False,
-                        return_audio=False, past_key_values=None):
+                        return_audio=False, past_key_values=None, video_options=None):
         options = self._options(max_new_tokens, do_sample, temperature, top_p, top_k,
                                 repetition_penalty, return_audio, thinking=thinking,
                                 presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
                                 seed=seed)
-        messages = _messages(messages)
+        vopts = _validate_video_options(video_options) if video_options is not None else None
+        if vopts is not None:
+            options["video_options"] = vopts
+        messages = _messages(messages, video_options=vopts)
         cache = past_key_values
         if cache is not None and not isinstance(cache, DynamicCache):
             raise InputError('Expected this SDK DynamicCache')
@@ -370,18 +483,46 @@ class LanguageModel:
             raise
         return _GenerationStream(stream, cache)
 
+    def inspect_video(self, path):
+        """Probe local video container metadata without decoding pixels."""
+        return self._model.inspect_video(path)
+
+    def preprocess_video(self, path, *, video_options=None, include_frames=False):
+        """Plan and decode video frames without invoking the vision encoder or LM."""
+        opts = _validate_video_options(video_options) if video_options is not None else None
+        meta, frames = self._model.preprocess_video(path, video_options=opts, include_frames=include_frames)
+        return VideoPreprocessResult(
+            metadata=_freeze(meta["metadata"]),
+            bucket=meta["bucket"],
+            frame_width=int(meta["frame_width"]),
+            frame_height=int(meta["frame_height"]),
+            frame_count=int(meta["frame_count"]),
+            visual_units=int(meta["visual_units"]),
+            estimated_video_tokens=int(meta["estimated_video_tokens"]),
+            has_audio=bool(meta["has_audio"]),
+            audio_included=bool(meta["audio_included"]),
+            estimated_audio_tokens=int(meta["estimated_audio_tokens"]),
+            effective_start_s=float(meta["effective_start_s"]),
+            effective_end_s=float(meta["effective_end_s"]),
+            timestamps_s=tuple(meta["timestamps_s"]),
+            frame_indices=tuple(meta["frame_indices"]),
+            timings=_freeze(meta["timings"]),
+            frames=frames,
+        )
+
     def count_tokens(self, messages, *, thinking=False, return_audio=False,
-                     past_key_values=None, max_new_tokens=None):
+                     past_key_values=None, max_new_tokens=None, video_options=None):
         """Plan the token budget for a request without running inference or binding an empty cache."""
         self._options(max_new_tokens, None, None, None, None, None, return_audio, thinking=thinking)
-        messages = _messages(messages)
+        vopts = _validate_video_options(video_options) if video_options is not None else None
+        messages = _messages(messages, video_options=vopts)
         cache = past_key_values
         if cache is not None and not isinstance(cache, DynamicCache):
             raise InputError('Expected this SDK DynamicCache')
         native = cache._acquire(self, bind=False) if cache is not None else None
         try:
             return self._model.count_tokens(messages=messages, past_key_values=native,
-                                            max_new_tokens=max_new_tokens)
+                                            max_new_tokens=max_new_tokens, video_options=vopts)
         finally:
             if cache is not None:
                 cache._release()

@@ -35,13 +35,15 @@ arrive during generation.
 
 | Public entry | Use | Return | Example or detailed contract |
 | --- | --- | --- | --- |
-| `LanguageModel.from_pretrained(model_dir, *, runtime=None, max_concurrency=1)` | Load a local package | `LanguageModel` | [Text chat](../examples/python/text_chat.py), [Concurrent chat](../examples/python/concurrent_chat.py) |
-| `model.generate(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None)` | Generate a complete answer from ordered messages | `GenerationResult` | [Mixed image/audio](../examples/python/image_audio_chat.py) |
-| `model.generate_stream(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None)` | Consume answer increments from ordered messages | Managed stream with `stream.result` | [Streaming](#streaming-and-early-exit) |
-| `DynamicCache()` | Create an empty cache for explicit cross-turn reuse | `DynamicCache` | [Three-turn chat](../examples/python/kv_cache_chat.py) |
-| `cache.query()`, `cache.rebuild(*, system=None, retain_from_turn)` | Inspect cache usage or rebuild a suffix | Read-only mapping or new `DynamicCache` | [Context management](#context-management-and-snapshots) |
+| `LanguageModel.from_pretrained(model_dir, *, runtime=None, max_concurrency=1)` | Load a local package | `LanguageModel` | [Text chat](../examples/python/01_text_chat.py), [Concurrent chat](../examples/python/06_concurrency.py) |
+| `model.generate(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None, video_options=None)` | Generate a complete answer from ordered messages | `GenerationResult` | [Image chat](../examples/python/02_image_chat.py), [Video chat](../examples/python/04_video_chat.py) |
+| `model.generate_stream(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None, video_options=None)` | Consume answer increments from ordered messages | Managed stream with `stream.result` | [Streaming](#streaming-and-early-exit) |
+| `DynamicCache()` | Create an empty cache for explicit cross-turn reuse | `DynamicCache` | [Multi-turn chat](../examples/python/05_multi_turn.py) |
+| `cache.query()`, `cache.reset()`, `cache.rebuild(*, system=None, retain_from_turn)` | Inspect cache usage, clear the cache, or rebuild a suffix | Read-only mapping, `None`, or new `DynamicCache` | [Context management](#context-management-and-snapshots) |
 | `cache.save(path)`, `DynamicCache.load(path, model)` | Save and restore a completed conversation | Read-only save metrics or new `DynamicCache` | [Context management](#context-management-and-snapshots) |
-| `model.count_tokens(messages, *, thinking=False, return_audio=False, past_key_values=None, max_new_tokens=None)` | Plan the token budget before generation | Read-only mapping | [Token planning](#token-planning) |
+| `model.count_tokens(messages, *, thinking=False, return_audio=False, past_key_values=None, max_new_tokens=None, video_options=None)` | Plan the token budget before generation | Read-only mapping | [Token planning](#token-planning) |
+| `model.inspect_video(path)` | Probe local video container metadata without decoding pixels | `dict` | [Video input and preprocessing](#video-input-and-preprocessing) |
+| `model.preprocess_video(path, *, video_options=None, include_frames=False)` | Plan and decode video frames without invoking the vision encoder or LM | `VideoPreprocessResult` | [Video input and preprocessing](#video-input-and-preprocessing) |
 | `model.capabilities` | Inspect supported inputs, outputs, generation controls, streaming and cache support | Recursively read-only mapping | [Inputs and limits](#ordered-messages-and-media) |
 | `model.close()`, `cache.close()`, `stream.close()` | Release the corresponding owned resource | `None` | [Results and cleanup](#results-and-cleanup) |
 
@@ -53,7 +55,7 @@ arrive during generation.
 | --- | --- | --- |
 | `model_dir` | Required local `str` or text-valued `os.PathLike` | Package root containing `models.json`. Relative paths use the caller's working directory. |
 | `runtime` | This SDK's `Runtime` or `None` | `None` creates a model-owned default Runtime. An explicit Runtime is caller-owned. See [Runtime](RUNTIME_API.md). |
-| `max_concurrency` | Positive `int` in `[1, 64]` (default `1`) | Maximum concurrent sessions/requests sharing one loaded model instance (`1` uses the single-stream path; `> 1` enables single-instance multi-slot scheduling with isolated multi-`DynamicCache` turns, exclusive multimodal encoder arbitration, and concurrent-safe snapshots). On 32-bit DSP PD platforms the scheduler runs with `hot_slots=1` (zero extra DSP virtual address space; inactive concurrent slots stay in CPU DDR and swap compactly on slice boundaries; only large-VA platforms such as IQ10 support multiple simultaneous hot DSP slots). Exposed in `model.capabilities["max_concurrency"]`. |
+| `max_concurrency` | Positive `int` in `[1, 64]` (default `1`) | Maximum concurrent sessions/requests sharing one loaded model instance (`1` uses the single-stream path; `> 1` enables single-instance multi-slot scheduling with isolated multi-`DynamicCache` turns, exclusive multimodal encoder arbitration, and concurrent-safe snapshots). Inactive concurrent sessions stay in host memory and swap into the NPU on slice boundaries without increasing device virtual address space. Exposed in `model.capabilities["max_concurrency"]`. |
 
 The loader discovers the single complete local resource set described by
 models.json. Model loading initializes the language model and both media tower
@@ -73,6 +75,7 @@ items containing `type` and its matching field.
 | --- | --- | --- |
 | `text` | String without template control markers such as `<|` | `{"type": "text", "text": "Describe both pictures."}` |
 | `image` | Local JPEG/PNG path as `str` or text-valued `os.PathLike` | `{"type": "image", "image": "examples/assets/first-red-square.png"}` |
+| `video` | Local video file path (`mp4`, `mov`, `mkv`, `webm`, `avi`) with optional per-item `video_options` | `{"type": "video", "video": "examples/assets/shapes_speech.mp4"}` |
 | `audio` | Local WAV, FLAC, or MP3 path as `str` or text-valued `os.PathLike` | `{"type": "audio", "audio": "examples/assets/speech.wav"}` |
 
 Media belongs in user messages. Item order determines media placement. The SDK
@@ -92,8 +95,8 @@ string is passed. Instructions and response-language preferences can be
 expressed in message text.
 
 - Each user message accepts up to eight images and one audio file, within the
-  shared context budget. See [single/multiple images](../examples/python/image_chat.py),
-  [audio](../examples/python/audio_chat.py) and [mixed input](../examples/python/image_audio_chat.py).
+  shared context budget. See [single/multiple images](../examples/python/02_image_chat.py),
+  [audio](../examples/python/03_audio_chat.py) and [video](../examples/python/04_video_chat.py).
 - Images must be JPEG or PNG, at most 40 megapixels each. The model uses fixed
   image-size buckets. Per-request resizing or visual-token-budget controls are
   outside the public generation interface.
@@ -104,7 +107,7 @@ expressed in message text.
   tokens. Input, media, history and reserved output share that budget.
   Over-budget requests fail; the SDK does not compress, summarize, or implicitly
   truncate history or drop media.
-- Each call handles one conversation. Video, generated speech, remote media URLs
+- Each call handles one conversation. Generated speech, remote media URLs
   and multi-sample batching are unsupported.
 
 ### Generation parameters
@@ -185,7 +188,7 @@ cache binding or output budget raises `InputError`. See [Errors](#errors).
 `model.capabilities` declares `default_system_prompt` (`"You are a helpful assistant."`),
 `thinking_history` (`"upstream"`), and the boolean flags `multi_turn`, `cross_turn_cache`,
 `cache_seed_history` (`True`: an empty cache accepts optional system and multi-turn
-history on its first call), `cache_query`, `cache_snapshot`, `cache_rebuild`,
+history on its first call), `cache_query`, `cache_snapshot`, `cache_rebuild`, `cache_reset`,
 `cache_turn_rollback`, `thinking` (`False`), `token_count` and `generation_statistics`,
 plus `inputs`, `outputs`, `image_formats`, `audio_formats`, `max_images_per_message`,
 `max_audio_per_message`, `context_capacity` and `context_usable_tokens`.
@@ -233,7 +236,7 @@ reading an optional metric.
 | Exception | Typical cause | Caller action |
 | --- | --- | --- |
 | `InputError` | Invalid structure, path, numeric value, budget or a failed cache. Context-limit rejections set `code="context_length_exceeded"`. | Correct the request or shorten/rebuild history. Use a new cache after a failed one. |
-| `UnsupportedFeatureError` | Unsupported media format, video, speech output or backend control. | Use a capability supported by the loaded model. |
+| `UnsupportedFeatureError` | Unsupported media format, speech output or backend control. | Use a capability supported by the loaded model. |
 | `BusyError` | An active operation owns the model/cache, or the final result is unavailable. | Finish/close the owning operation before retrying. |
 | `ClosedError` | A closed resource or a handle inherited after fork. | Create resources in the current process. |
 | `InferenceError` | Native inference failure. | Preserve the error, close affected resources and reopen the model as needed. |
@@ -317,7 +320,7 @@ answer. A recoverable execution failure rolls the turn back: the cache returns t
 the state before that turn and stays usable for the next user message. An input
 validation error before execution also preserves the cache. If the cache cannot
 be kept or rolled back, `cache.query()` reports `valid=False`; start a new cache
-from application history. See the [three-turn example](../examples/python/kv_cache_chat.py).
+from application history. See the [multi-turn example](../examples/python/05_multi_turn.py).
 
 Without `past_key_values`, calls are independent. Applications can explicitly
 supply complete user/assistant history for an uncached multi-turn conversation.
@@ -325,16 +328,41 @@ supply complete user/assistant history for an uncached multi-turn conversation.
 Finish streams, close caches, close models, then close any caller-owned Runtime.
 Models release their default Runtime. Explicit Runtime objects stay caller-owned.
 Model and cache contexts call `close()` on exit. Repeated successful close is
-safe. Same-model overlap and premature close of an active model/cache raise
-`BusyError`. Cross-model caches are rejected. Handles inherited after fork are
+safe. When `max_concurrency=1`, overlapping requests on the same model raise `BusyError`; when `max_concurrency > 1`, concurrent requests on separate caches (or stateless calls) are allowed, while overlapping requests on the same cache or premature close of an active model/cache raise `BusyError`. Cross-model caches are rejected. Handles inherited after fork are
 rejected. Create SDK objects independently in the destination process.
 
+
+
+### Video input and preprocessing
+
+The model supports local video input (`"video"` in `capabilities["inputs"]`) in `"frames"` preprocessing mode, combining frame sampling (`temporal_patch_size=2`, two frames per visual unit) with native mono 16 kHz audio track extraction when an audio stream is present.
+
+| Method | Purpose | Return |
+| --- | --- | --- |
+| `model.inspect_video(path)` | Fast container metadata probe without pixel decoding (`format`, `codec`, `width`, `height`, `fps`, `duration_s`, `frame_count`, `keyframe_count`, `has_audio`, `size_bytes`, `probe_ms`) | `dict` |
+| `model.preprocess_video(path, *, video_options=None, include_frames=False)` | Plan and decode video frames without invoking the vision encoder or LM; when `include_frames=True`, populates `frames` as an RGB8 `numpy.ndarray` of shape `(N, H, W, 3)` | `VideoPreprocessResult` |
+| `model.count_tokens(messages, *, video_options=None, ...)` | Estimate prompt and video/audio token budgets via container probing and frame planning without pixel decoding | Read-only mapping |
+
+`generate()`, `generate_stream()`, `count_tokens()`, and `preprocess_video()` accept `video_options: dict | None = None` (and per-item `"video_options"` inside a `"video"` content item overrides request-level options):
+
+| Key | Type | Default | Range / values | Notes |
+| --- | --- | --- | --- | --- |
+| `sampling` | `str` | `"fps"` | `"fps"`, `"uniform"`, `"keyframes"` | Frame sampling strategy |
+| `fps` | `float` | `1.0` | `[0.05, 60.0]` | Target sampling rate for `"fps"` mode |
+| `max_frames` | `int` | `16` | `[2, 32]` | Maximum decoded frames (paired into `max_frames // 2` visual units) |
+| `min_frames` | `int` | `2` | `[1, 32]`, `<= max_frames` | Minimum decoded frames (aligned to a multiple of 2) |
+| `start_s` | `float \| None` | `None` | `>= 0.0` | Optional clip start time in seconds |
+| `end_s` | `float \| None` | `None` | `> 0.0`, `> start_s` | Optional clip end time in seconds |
+| `use_audio` | `bool` | `True` | `True` / `False` | Extract embedded audio track when present; clips with audio longer than 20.0 s raise `InputError` without implicit truncation (slice via `start_s`/`end_s` or set `use_audio=False`) |
+
+Unsupported or cross-mode keys (such as `target_canvases`, `group_size`, `images_per_group`) raise `UnsupportedFeatureError`. Invalid types or out-of-range values raise `InputError`. When a video is processed, `result.statistics` includes `video_preprocess_ms`, `video_count`, `video_frames`, `video_units`, and `video_tokens`.
 
 #### Context management and snapshots
 
 | Operation | Parameters and result |
 | --- | --- |
-| `cache.query()` | Returns a read-only mapping with `turns`, `logical_history_tokens`, `context_capacity`, `context_usable_tokens`, `remaining_tokens`, and `valid` (all counts are `0` on an unbound cache). |
+| `cache.query()` | Returns a read-only mapping with `turns`, `logical_history_tokens`, `system_tokens`, `turn_tokens` (read-only tuple of per-turn token counts from oldest to newest, including chat template tokens, satisfying `system_tokens + sum(turn_tokens) == logical_history_tokens`), `context_capacity`, `context_usable_tokens`, `remaining_tokens`, and `valid` (all counts are `0` and `turn_tokens` is `()` on an unbound or reset cache). |
+| `cache.reset()` | Clears the entire conversation (including the system prompt and all turns) immediately without invoking the NPU, leaving the cache empty and `valid=True` (recovers a previously invalidated cache). With `max_concurrency > 1`, only clears this cache's slot without affecting other sessions. Raises `BusyError` while an operation is active on this cache/model or `ClosedError` on a closed cache. Combine with `cache.query()` and `cache_seed_history` to trim and re-seed history explicitly. |
 | `cache.save(path)` | Pass a new local directory path as a `str` or text-valued `os.PathLike`. The idle cache must have a completed turn. Returns read-only `path` (absolute destination string), `total_bytes`, `save_ms` and `history_tokens`. An existing destination raises `InputError`. |
 | `DynamicCache.load(path, model)` | Pass the saved directory path and an open `LanguageModel` with the matching model package. Returns a separate cache bound to that model instance in the calling process, ready for the next user message. Loading restores the exact KV cache and image positions without recomputing history; it takes milliseconds when the model has an idle conversation slot (closed caches return theirs). Snapshots saved by earlier SDK versions still load. An unavailable directory raises `ResourceError`. An invalid or incompatible snapshot raises `InputError`. |
 | `cache.rebuild(*, system=None, retain_from_turn)` | Pass `system=None` for the default system prompt, `""` (or whitespace) for an empty system prompt, or custom text (no template control markers or NUL), and a zero-based `retain_from_turn` index (`0 <= retain_from_turn <= turns`; equal to `turns` retains zero turns). Returns a new independent cache on the same model; closing the old cache is safe and does not affect the new cache. Failures leave the source unchanged; context overflow raises `InputError` with `code="context_length_exceeded"`. |
@@ -344,7 +372,7 @@ and load snapshots from trusted sources. Keep the directory intact and manage
 its lifetime separately from the model and cache. A snapshot can be loaded in a
 new process with a matching model package. Cache handles remain process-local.
 
-Query, save, load and rebuild require the relevant resources to be idle and
+Query, reset, save, load and rebuild require the relevant resources to be idle and
 raise `BusyError` during a conflicting operation or `ClosedError` for a closed
 or inherited handle. Close each cache returned by load or rebuild separately,
 before closing the model. Read-only mappings are ordinary Python values and
@@ -354,9 +382,11 @@ require no release.
 
 ### Complete examples and Runtime
 
-The [examples index](../examples/README.md) links six independent, directly
-runnable Python scripts for text, single/multiple images, audio, mixed image/audio,
-three-round cache reuse and concurrent requests on one loaded model. The [SDK integration guide](README.md) links back to
+The [examples index](../examples/README.md) links six numbered, directly
+runnable Python scripts covering text and streaming (`01_text_chat.py`),
+single/multiple images (`02_image_chat.py`), audio (`03_audio_chat.py`),
+video chat and preprocessing (`04_video_chat.py`), multi-turn KV cache and
+context reset (`05_multi_turn.py`), and concurrent sessions (`06_concurrency.py`). The [SDK integration guide](README.md) links back to
 this reference. Hardware configuration and explicit Runtime ownership are described
 in [Runtime](RUNTIME_API.md).
 
