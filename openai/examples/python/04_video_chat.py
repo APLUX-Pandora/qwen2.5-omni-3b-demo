@@ -1,4 +1,4 @@
-"""Full audiovisual video chat and sliced video_options via /v1/files + /v1/responses. Start the server first: sh openai/start.sh"""
+"""Visual video frame understanding and sliced video_options via /v1/files + /v1/responses. Start the server first: sh openai/start.sh"""
 import os
 from pathlib import Path
 
@@ -27,7 +27,7 @@ try:
                 "role": "user",
                 "content": [
                     {"type": "input_video", "file_id": uploaded.id},
-                    {"type": "input_text", "text": "What shapes appear in the video and what does the speaker say?"},
+                    {"type": "input_text", "text": "What shapes and colors appear in the video?"},
                 ],
             }
         ],
@@ -53,7 +53,7 @@ try:
         temperature=0.0,
         extra_body={
             "repetition_penalty": 1.0,
-            "video_options": {"sampling": "fps", "fps": 2.0, "max_frames": 4, "start_s": 2.0, "end_s": 4.0, "use_audio": False},
+            "video_options": {"sampling": "fps", "fps": 2.0, "max_frames": 4, "start_s": 2.0, "end_s": 4.0},
             "timings": True,
         },
     )

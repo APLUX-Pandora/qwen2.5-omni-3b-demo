@@ -26,6 +26,7 @@ class Build(build_py):
         for name in ("libqwen25_omni.so", "LICENSE"):
             shutil.copyfile(library_dir / name, destination / name)
         shutil.copytree(library_dir / "qnn248", destination / "qnn248")
+        shutil.copytree(library_dir / "ffmpeg", destination / "ffmpeg")
 
     def get_outputs(self, include_bytecode=1):
         outputs = super().get_outputs(include_bytecode)

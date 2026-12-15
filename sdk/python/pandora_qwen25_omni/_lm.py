@@ -210,7 +210,7 @@ class DynamicCache:
 
 
 
-_VIDEO_OPTIONS_KEYS = frozenset({'sampling', 'fps', 'max_frames', 'min_frames', 'start_s', 'end_s', 'use_audio'})
+_VIDEO_OPTIONS_KEYS = frozenset({'sampling', 'fps', 'max_frames', 'min_frames', 'start_s', 'end_s'})
 
 
 def _validate_video_options(video_options, base=None):
@@ -264,11 +264,6 @@ def _validate_video_options(video_options, base=None):
         out['end_s'] = end_s
     if start_s is not None and end_s is not None and end_s <= start_s:
         raise InputError('video_options.end_s must be greater than start_s')
-    if 'use_audio' in video_options and video_options['use_audio'] is not None:
-        val = video_options['use_audio']
-        if type(val) is not bool:
-            raise InputError('video_options.use_audio must be a boolean')
-        out['use_audio'] = val
     return out
 
 
@@ -414,13 +409,16 @@ class LanguageModel:
         raise TypeError('Use LanguageModel.from_pretrained')
 
     @classmethod
-    def from_pretrained(cls, model_dir, *, runtime=None, max_concurrency=1):
+    def from_pretrained(cls, model_dir, *, runtime=None, max_concurrency=1, async_init=True):
         if type(max_concurrency) is not int or max_concurrency < 1 or max_concurrency > 64:
             raise InputError('max_concurrency must be an integer in [1, 64]')
+        if type(async_init) is not bool:
+            raise InputError('async_init must be bool')
         obj = object.__new__(cls)
         obj._lock = threading.RLock()
         obj._model = _NativeModel.from_pretrained(model_dir, runtime=runtime,
-                                                  max_concurrency=max_concurrency)
+                                                  max_concurrency=max_concurrency,
+                                                  async_init=async_init)
         return obj
 
     @property
@@ -434,6 +432,7 @@ class LanguageModel:
                       audio_streaming=False, video_input=True,
                       streaming=bool(values.get('text_streaming')), cross_turn_cache=True,
                       max_concurrency=int(values.get('max_concurrency', 1)),
+                      async_init=bool(values.get('async_init', True)),
                       cache_query=True, cache_snapshot=True, cache_rebuild=True, cache_reset=True, cache_turn_rollback=True,
                       token_count=True, generation_statistics=True,
                       generation_parameters=[name for name in

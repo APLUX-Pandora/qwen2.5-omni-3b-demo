@@ -10,6 +10,7 @@ On the device, from the Demo root, after [Install](../README.md#1-install) and [
 sh openai/start.sh            # API + Web page (default)
 sh openai/start.sh --no-web   # API only
 sh openai/start.sh --no-web --max-concurrency 2   # concurrent sessions/requests on one model
+sh openai/start.sh --no-async-init                # disable default asynchronous model initialization
 ```
 
 Leave it running. In a second terminal on the device, enter the Demo root and call it with curl:
@@ -51,7 +52,7 @@ Run them the same way as `01_text_chat.py`.
 | [python/01_text_chat.py](examples/python/01_text_chat.py) | Text generation and streaming |
 | [python/02_image_chat.py](examples/python/02_image_chat.py) | One image, then two images |
 | [python/03_audio_chat.py](examples/python/03_audio_chat.py) | Audio |
-| [python/04_video_chat.py](examples/python/04_video_chat.py) | Local video clip with embedded audio and sliced `video_options` via `/v1/files` and `input_video` |
+| [python/04_video_chat.py](examples/python/04_video_chat.py) | Local video frame understanding and sliced `video_options` via `/v1/files` and `input_video` |
 | [python/05_multi_turn.py](examples/python/05_multi_turn.py) | Multi-turn conversation persistence, context inspection, and `/reset` |
 | [python/06_concurrency.py](examples/python/06_concurrency.py) | Concurrent streaming requests across isolated conversations (start with `--max-concurrency 2`) |
 | [python/07_tool_calling.py](examples/python/07_tool_calling.py) | Two-turn tool calling (`tools` / `role="tool"`) and `response_format=json_schema` structured output |
@@ -105,10 +106,11 @@ python openai/examples/python/01_text_chat.py
 
 ## Limits
 
-- Context: 8192 tokens (8160 usable). Each message takes up to eight PNG or JPEG images, one audio clip of up to 20 seconds (WAV, FLAC or MP3), and one local video clip (MP4, MOV, MKV, WebM or AVI; embedded audio tracks up to 20 seconds are extracted automatically unless `video_options.use_audio` is `false`).
-- Text replies only: no speech output or reasoning. Tool calling and structured output (`json_object` / `json_schema`) are supported. Video inputs accept `video_options` (`sampling`, `fps`, `max_frames`, `min_frames`, `start_s`, `end_s`, `use_audio`); unsupported keys return HTTP 400 (`unsupported_parameter`), and `timings: true` includes `video_preprocess_ms`. Unsupported parameters are rejected with `unsupported_parameter`.
+- Context: 8192 tokens (8160 usable). Each message takes up to eight PNG or JPEG images, one audio clip of up to 20 seconds (WAV, FLAC or MP3), and one local video clip (MP4, MOV, MKV, WebM or AVI; extracts visual frames only via bundled LGPL FFmpeg—pass audio separately via audio input).
+- Text replies only: no speech output or reasoning. Tool calling and structured output (`json_object` / `json_schema`) are supported. Video inputs accept `video_options` (`sampling`, `fps`, `max_frames`, `min_frames`, `start_s`, `end_s`); unsupported keys return HTTP 400 (`unsupported_parameter`), and `timings: true` includes `video_preprocess_ms`. Unsupported parameters are rejected with `unsupported_parameter`.
 - System prompt: defaults to `"You are a helpful assistant."` when omitted. Customize it with an initial `system` or `developer` message in Chat Completions, or `instructions` in Responses; an empty or whitespace-only value sends an empty system prompt instead of the default.
 - Sampling and length: omitting sampling parameters and `max_tokens` uses the universal SDK defaults — greedy decoding (`do_sample=False`, `temperature=1.0`, `top_p=1.0`, `top_k=0`, `repetition_penalty=1.0`, no presence or frequency penalty, `seed` 42) and unlimited output length until EOS or the usable context limit. Pass `temperature > 0` (or `top_p`/`top_k`) to enable sampling, `seed` to choose the random stream, `presence_penalty` / `frequency_penalty` (−2 to 2) or `repetition_penalty` to discourage repeats, or `max_tokens` / `max_output_tokens` to cap reply length. The same request gives the same reply alone or alongside concurrent requests.
+- Initialization: asynchronous multi-shard initialization is enabled by default (`async_init=True`); pass `--no-async-init` to `openai/start.sh` to force synchronous loading (`--async-init` is accepted for explicit opt-in).
 - Concurrency: defaults to `--max-concurrency 1` (one request at a time; up to 16 wait in order for 300 s). Pass `--max-concurrency N` (up to `64`) to run up to `N` concurrent streams and sessions on one loaded model, with per-conversation serialization and automatic LRU disk-snapshot eviction/restore.
 
 See [HTTP_API.md](HTTP_API.md) for every endpoint, field and error.

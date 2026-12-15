@@ -24,12 +24,13 @@ with LanguageModel.from_pretrained(ROOT / "models") as model:
                 "role": "user",
                 "content": [
                     {"type": "video", "video": VIDEO},
-                    {"type": "text", "text": "What shapes appear in the video and what does the speaker say?"},
+                    {"type": "text", "text": "What shapes and colors appear in the video?"},
                 ],
             },
         ],
         max_new_tokens=256,
         do_sample=False,
+        repetition_penalty=1.0,
     )
     stats = full.statistics
     print("Full video:", full.text)
@@ -38,7 +39,7 @@ with LanguageModel.from_pretrained(ROOT / "models") as model:
         f"video_preprocess_ms={stats.get('video_preprocess_ms', 0.0):.1f}"
     )
 
-    slice_opts = {"sampling": "fps", "fps": 2.0, "max_frames": 4, "start_s": 2.0, "end_s": 4.0, "use_audio": False}
+    slice_opts = {"sampling": "fps", "fps": 2.0, "max_frames": 4, "start_s": 2.0, "end_s": 4.0}
     prep = model.preprocess_video(VIDEO, video_options=slice_opts, include_frames=True)
     print(
         f"Preprocess [2s..4s]: frames={prep.frame_count} units={prep.visual_units} "

@@ -165,18 +165,21 @@ def _local_path(path, label):
 class _Model:
     def __init__(self): raise TypeError("Use _Model.from_pretrained")
     @classmethod
-    def from_pretrained(cls, model_dir, *, runtime=None, max_concurrency=1):
+    def from_pretrained(cls, model_dir, *, runtime=None, max_concurrency=1, async_init=True):
         if runtime is not None and not isinstance(runtime, Runtime):
             raise InputError("Runtime provider mismatch")
         if type(max_concurrency) is not int or max_concurrency < 1 or max_concurrency > 64:
             raise InputError("max_concurrency must be an integer in [1, 64]")
+        if type(async_init) is not bool:
+            raise InputError("async_init must be bool")
         obj = object.__new__(cls)
         obj._pid, obj._closed = os.getpid(), True
         obj._close_lock = threading.Lock()
         obj._native = _Native()
         try:
             values = {"model_dir": _local_path(model_dir, "model directory"),
-                      "max_concurrency": max_concurrency}
+                      "max_concurrency": max_concurrency,
+                      "async_init": async_init}
             with (nullcontext() if runtime is None else runtime.borrow_handle()) as native_handle:
                 obj._handle = obj._native.create("model_open", values, native_handle)
             obj._closed = False

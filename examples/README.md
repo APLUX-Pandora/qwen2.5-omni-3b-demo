@@ -7,7 +7,7 @@
 | [python/01_text_chat.py](python/01_text_chat.py) | Ask a text question and stream a text reply. |
 | [python/02_image_chat.py](python/02_image_chat.py) | Ask a question about a red square, then compare it with a blue circle. |
 | [python/03_audio_chat.py](python/03_audio_chat.py) | Ask about the weather and suggested activity in the WAV recording. |
-| [python/04_video_chat.py](python/04_video_chat.py) | Probe a local video clip, ask an audiovisual question, preprocess a time slice, count tokens, and query the slice. |
+| [python/04_video_chat.py](python/04_video_chat.py) | Probe a local video clip, ask a visual question, preprocess a time slice, count tokens, and query the slice. |
 | [python/05_multi_turn.py](python/05_multi_turn.py) | Reuse one `DynamicCache` across three turns, inspect context usage (`system_tokens` / `turn_tokens`), and reset context with `reset()`. |
 | [python/06_concurrency.py](python/06_concurrency.py) | Run concurrent streaming turns across isolated `DynamicCache` sessions on one loaded model (`max_concurrency=2`). |
 | [python/07_tool_calling.py](python/07_tool_calling.py) | Run a two-turn tool-calling loop with `DynamicCache` KV reuse and a `json_schema` structured output query. |
@@ -67,7 +67,7 @@ The weather is sunny today. The speaker suggests taking a walk in the park. If y
 
 ### 04_video_chat.py
 
-Probe container metadata with `inspect_video()`, ask a question about the full audiovisual clip (`examples/assets/shapes_speech.mp4`), then decode a `[start_s, end_s]` slice (`2.0s–4.0s`) with `preprocess_video(..., include_frames=True)`, check the token budget with `count_tokens()`, and query the slice with `use_audio=False`.
+Probe container metadata with `inspect_video()`, ask a visual question about the full clip (`examples/assets/shapes_speech.mp4`; video input extracts visual frames only via bundled LGPL FFmpeg—audio is handled via dedicated audio input), then decode a `[start_s, end_s]` slice (`2.0s–4.0s`) with `preprocess_video(..., include_frames=True)`, check the token budget with `count_tokens()`, and query the slice.
 
 ```bash
 python examples/python/04_video_chat.py
@@ -77,8 +77,8 @@ Output:
 
 ```text
 Inspect: mp4 h264 448x448 duration=4.00s has_audio=True
-Full video: The video shows a red square and a blue circle. The speaker says, "The weather is so nice today. Let's take a walk in the park." If you have any other questions about the video or the speaker, feel free to ask.
-frames=4 units=2 video_preprocess_ms=21.8
+Full video: Well, in the video, you can see a red square and a blue circle. That's all there is. If you have any other questions about the video, feel free to ask.
+frames=4 units=2 video_preprocess_ms=20.8
 Preprocess [2s..4s]: frames=4 units=2 est_video_tokens=512 shape=(4, 448, 448, 3) bucket=square
 Token plan: input_tokens=571 video_tokens=512 fits=True
 Sliced answer: There's a blue circle in this clip. It's just a simple blue circle on a white background. If you have any other questions about it, feel free to ask.

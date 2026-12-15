@@ -97,7 +97,7 @@ Omitting sampling parameters defaults to greedy decoding. Recommended sampling p
 | --- | --- | --- |
 | Default (all modalities) | `False` | `1.0` |
 
-Pass `max_concurrency=N` to `from_pretrained()` to serve concurrent sessions on one loaded model; see [Python API](sdk/PYTHON_API.md) and [06_concurrency.py](examples/python/06_concurrency.py).
+Asynchronous multi-shard initialization is enabled by default (`async_init=True`); pass `async_init=False` to disable it. Pass `max_concurrency=N` to `from_pretrained()` to serve concurrent sessions on one loaded model; see [Python API](sdk/PYTHON_API.md) and [06_concurrency.py](examples/python/06_concurrency.py).
 
 Run the text example from the repository root:
 

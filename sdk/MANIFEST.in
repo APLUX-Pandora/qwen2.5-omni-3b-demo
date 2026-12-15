@@ -1,4 +1,5 @@
 include lib/libqwen25_omni.so
 include lib/LICENSE
 recursive-include lib/qnn248 *
+recursive-include lib/ffmpeg *
 include wheels/pandora_runtime-*.whl

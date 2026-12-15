@@ -35,7 +35,7 @@ arrive during generation.
 
 | Public entry | Use | Return | Example or detailed contract |
 | --- | --- | --- | --- |
-| `LanguageModel.from_pretrained(model_dir, *, runtime=None, max_concurrency=1)` | Load a local package | `LanguageModel` | [Text chat](../examples/python/01_text_chat.py), [Concurrent chat](../examples/python/06_concurrency.py) |
+| `LanguageModel.from_pretrained(model_dir, *, runtime=None, max_concurrency=1, async_init=True)` | Load a local package | `LanguageModel` | [Text chat](../examples/python/01_text_chat.py), [Concurrent chat](../examples/python/06_concurrency.py) |
 | `model.generate(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None, video_options=None)` | Generate a complete answer from ordered messages | `GenerationResult` | [Image chat](../examples/python/02_image_chat.py), [Video chat](../examples/python/04_video_chat.py) |
 | `model.generate_stream(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None, video_options=None)` | Consume answer increments from ordered messages | Managed stream with `stream.result` | [Streaming](#streaming-and-early-exit) |
 | `DynamicCache()` | Create an empty cache for explicit cross-turn reuse | `DynamicCache` | [Multi-turn chat](../examples/python/05_multi_turn.py) |
@@ -56,6 +56,7 @@ arrive during generation.
 | `model_dir` | Required local `str` or text-valued `os.PathLike` | Package root containing `models.json`. Relative paths use the caller's working directory. |
 | `runtime` | This SDK's `Runtime` or `None` | `None` creates a model-owned default Runtime. An explicit Runtime is caller-owned. See [Runtime](RUNTIME_API.md). |
 | `max_concurrency` | Positive `int` in `[1, 64]` (default `1`) | Maximum concurrent sessions/requests sharing one loaded model instance (`1` uses the single-stream path; `> 1` enables single-instance multi-slot scheduling with isolated multi-`DynamicCache` turns, exclusive multimodal encoder arbitration, and concurrent-safe snapshots). Inactive concurrent sessions stay in host memory and swap into the NPU on slice boundaries without increasing device virtual address space. Exposed in `model.capabilities["max_concurrency"]`. |
+| `async_init` | `bool` (default `True`) | Enables asynchronous multi-shard Genie initialization by default. Pass `async_init=False` to force synchronous loading. Non-boolean values raise `InputError`. Exposed in `model.capabilities["async_init"]`. |
 
 The loader discovers the single complete local resource set described by
 models.json. Model loading initializes the language model and both media tower
@@ -75,7 +76,7 @@ items containing `type` and its matching field.
 | --- | --- | --- |
 | `text` | String without template control markers such as `<|` | `{"type": "text", "text": "Describe both pictures."}` |
 | `image` | Local JPEG/PNG path as `str` or text-valued `os.PathLike` | `{"type": "image", "image": "examples/assets/first-red-square.png"}` |
-| `video` | Local video file path (`mp4`, `mov`, `mkv`, `webm`, `avi`) with optional per-item `video_options` | `{"type": "video", "video": "examples/assets/shapes_speech.mp4"}` |
+| `video` | Local video file path (`mp4`, `mov`, `mkv`, `webm`, `avi`; visual frames only, decoded via bundled LGPL FFmpeg in `sdk/lib/ffmpeg/`; pass audio separately via `audio` items) with optional per-item `video_options` (`sampling`, `fps`, `max_frames`, `min_frames`, `start_s`, `end_s`) | `{"type": "video", "video": "examples/assets/shapes_speech.mp4"}` |
 | `audio` | Local WAV, FLAC, or MP3 path as `str` or text-valued `os.PathLike` | `{"type": "audio", "audio": "examples/assets/speech.wav"}` |
 
 Media belongs in user messages. Item order determines media placement. The SDK
@@ -353,7 +354,6 @@ The model supports local video input (`"video"` in `capabilities["inputs"]`) in 
 | `min_frames` | `int` | `2` | `[1, 32]`, `<= max_frames` | Minimum decoded frames (aligned to a multiple of 2) |
 | `start_s` | `float \| None` | `None` | `>= 0.0` | Optional clip start time in seconds |
 | `end_s` | `float \| None` | `None` | `> 0.0`, `> start_s` | Optional clip end time in seconds |
-| `use_audio` | `bool` | `True` | `True` / `False` | Extract embedded audio track when present; clips with audio longer than 20.0 s raise `InputError` without implicit truncation (slice via `start_s`/`end_s` or set `use_audio=False`) |
 
 Unsupported or cross-mode keys (such as `target_canvases`, `group_size`, `images_per_group`) raise `UnsupportedFeatureError`. Invalid types or out-of-range values raise `InputError`. When a video is processed, `result.statistics` includes `video_preprocess_ms`, `video_count`, `video_frames`, `video_units`, and `video_tokens`.
 
