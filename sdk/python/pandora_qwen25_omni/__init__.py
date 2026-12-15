@@ -5,7 +5,7 @@ from ._api import (OmniError, InputError,
                   UnsupportedFeatureError, BusyError, ClosedError, InferenceError,
                   ResourceError, BackendError, InternalError)
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 __all__ = ["LanguageModel", "DynamicCache", "GenerationResult", "GenerationUpdate",
            "VideoPreprocessResult", "Runtime", "CpuOptions", "QnnOptions",
            "OmniError", "InputError", "UnsupportedFeatureError", "BusyError",

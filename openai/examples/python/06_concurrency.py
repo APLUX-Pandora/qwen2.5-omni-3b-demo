@@ -30,6 +30,8 @@ def run_conversation(label, turns):
                 conversation=conversation.id,
                 input=question,
                 max_output_tokens=128,
+                temperature=0.0,
+                extra_body={"repetition_penalty": 1.0},
                 stream=True,
             )
             for event in stream:

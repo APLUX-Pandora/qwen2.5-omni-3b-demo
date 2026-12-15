@@ -59,5 +59,5 @@ with LanguageModel.from_pretrained(ROOT / "models") as model:
     plan = model.count_tokens(slice_messages, video_options=slice_opts, max_new_tokens=128)
     print(f"Token plan: input_tokens={plan['input_tokens']} video_tokens={plan['video_tokens']} fits={plan['fits']}")
 
-    sliced = model.generate(slice_messages, video_options=slice_opts, max_new_tokens=128, do_sample=False)
+    sliced = model.generate(slice_messages, video_options=slice_opts, max_new_tokens=128, do_sample=False, repetition_penalty=1.0)
     print("Sliced answer:", sliced.text)

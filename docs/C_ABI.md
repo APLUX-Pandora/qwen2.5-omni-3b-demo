@@ -30,8 +30,8 @@ For tensor input, open a processor, prepare a batch, and create the request from
 | `pandora_runtime_last_error` | Read the last Runtime error on this thread | Borrowed message |
 | `q25o_upstream_api_revision` | Report the native tensor API revision | Revision number |
 | `q25o_model_open`, `q25o_model_query`, `q25o_model_close` | Open the model, read capabilities and state, or close it | Status |
-| `q25o_video_inspect` | Probe local video container metadata (`path`, `format`, `codec`, `width`, `height`, `fps`, `duration_s`, `frame_count`, `keyframe_count`, `has_audio`, `size_bytes`, `probe_ms`) without pixel decoding. |
-| `q25o_video_preprocess` | Plan and decode video frames according to `video_options` (`sampling`, `fps`, `max_frames`, `min_frames`, `start_s`, `end_s`, `use_audio`); when `include_frames` is `true`, returns a batch handle with a `Q25O_U8` tensor `frames` of shape `[N, H, W, 3]` (read via `q25o_batch_tensor`, free via `q25o_batch_close`). Unsupported keys return `Q25O_UNSUPPORTED`; invalid ranges or audio > 20.0 s return `Q25O_INPUT`. |
+| `q25o_video_inspect` | Probe local video container metadata (`path`, `format`, `codec`, `width`, `height`, `fps`, `duration_s`, `frame_count`, `keyframe_count`, `has_audio`, `size_bytes`, `probe_ms`) without pixel decoding. | Status |
+| `q25o_video_preprocess` | Plan and decode video frames according to `video_options` (`sampling`, `fps`, `max_frames`, `min_frames`, `start_s`, `end_s`, `use_audio`); when `include_frames` is `true`, returns a batch handle with a `Q25O_U8` tensor `frames` of shape `[N, H, W, 3]` (read via `q25o_batch_tensor`, free via `q25o_batch_close`). Unsupported keys return `Q25O_UNSUPPORTED`; invalid ranges or audio > 20.0 s return `Q25O_INPUT`. | Status |
 | `q25o_model_count`, `q25o_model_count_tensors` | Check token budget for messages or prepared tensors | Status |
 | `q25o_processor_open`, `q25o_processor_close` | Open or close a processor for tokenization and media preprocessing | Status |
 | `q25o_processor_template`, `q25o_processor_decode` | Render/tokenize messages or decode token IDs | Status |
@@ -39,7 +39,7 @@ For tensor input, open a processor, prepare a batch, and create the request from
 | `q25o_cache_create`, `q25o_cache_query`, `q25o_cache_reset`, `q25o_cache_close` | Create, inspect, reset, or close one model's cache | Status |
 | `q25o_cache_save`, `q25o_cache_load`, `q25o_cache_fork` | Save an idle completed cache, restore a cache, or rebuild a suffix into a separate cache | Status |
 | `q25o_request_create`, `q25o_request_create_tensors`, `q25o_request_plan` | Create a request from messages or tensors and inspect its token plan | Status |
-| `q25o_request_execute`, `q25o_request_cancel`, `q25o_request_result`, `q25o_request_release` | Execute, cancel, read the result, and release the request | Status |
+| `q25o_request_execute`, `q25o_request_execute_v2`, `q25o_request_cancel`, `q25o_request_result`, `q25o_request_release` | Execute (text callback or structured v2 event callback), cancel, read the result, and release the request | Status |
 | `q25o_last_error` | Read the last error on this thread | Borrowed JSON |
 | `q25o_buffer_free` | Release an SDK-allocated result buffer | Void |
 
@@ -156,6 +156,15 @@ unusable cache, an existing save destination or an out-of-range turn returns
 `Q25O_INPUT`. An active operation returns `Q25O_BUSY`. A closed handle or a call
 from a forked process returns `Q25O_CLOSED`. Close each cache returned by load
 or fork separately. Free each returned JSON buffer with `q25o_buffer_free`.
+
+### Tool calling and structured output
+
+- `q25o_model_query` reports `tools: true`, `parallel_tool_calls: true`, `tool_format: "qwen3"`, and `response_format: ["text", "json_object", "json_schema"]`.
+- `q25o_request_create` accepts optional `tools` (OpenAI function-tool array), `tool_choice` (`"auto"`, `"none"`, `"required"`, or `{"type":"function","function":{"name":"..."}}`), `parallel_tool_calls` (boolean, default `true`), and `response_format` (`{"type":"text"}`, `{"type":"json_object"}`, or `{"type":"json_schema","json_schema":{"name":"...","schema":{...}}}`). Active `tools` (`tool_choice != "none"`) and structured `response_format` cannot be combined in the same request (`Q25O_INPUT`).
+- `messages` supports historical `assistant` messages with `tool_calls` (both OpenAI nested and flat formats) and `role: "tool"` messages (including continuation turns on an active `DynamicCache` after `finish_reason: "tool_calls"`).
+- `q25o_model_count` accepts `tools`, `tool_choice`, and `parallel_tool_calls` and accounts for the rendered tools system prompt tokens.
+- `q25o_request_execute_v2(request, event_cb, user)` is the backward-compatible v2 execution entry point; it streams borrowed UTF-8 JSON events (`{"type":"text_delta","delta":"..."}` and `{"type":"tool_call_delta","index":0,"id":"...","name":"...","arguments":"..."}`). `q25o_request_execute` keeps its original signature and behavior unchanged.
+- `q25o_request_result` includes `tool_calls` (array) and sets `finish_reason` to `"tool_calls"` when one or more tool calls are produced and generation stops normally.
 
 ## Error codes
 

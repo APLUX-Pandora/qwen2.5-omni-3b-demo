@@ -22,7 +22,7 @@ sh openai/examples/curl/text_chat.sh
 
 ```text
 POST http://localhost:7860/v1/chat/completions
-{"model": "qwen2.5-omni-3b", "max_tokens": 512, "messages": [{"role": "user", "content": "请用一句话介绍你自己。"}]}
+{"model": "qwen2.5-omni-3b", "max_tokens": 512, "temperature": 0.0, "repetition_penalty": 1.0, "messages": [{"role": "user", "content": "请用一句话介绍你自己。"}]}
 
 answer: 我是来自阿里云的超大规模语言模型，我叫通义千问。
 usage: {'prompt_tokens': 25, 'completion_tokens': 17, 'total_tokens': 42, 'prompt_tokens_details': {'cached_tokens': 3}}
@@ -54,6 +54,7 @@ Run them the same way as `01_text_chat.py`.
 | [python/04_video_chat.py](examples/python/04_video_chat.py) | Local video clip with embedded audio and sliced `video_options` via `/v1/files` and `input_video` |
 | [python/05_multi_turn.py](examples/python/05_multi_turn.py) | Multi-turn conversation persistence, context inspection, and `/reset` |
 | [python/06_concurrency.py](examples/python/06_concurrency.py) | Concurrent streaming requests across isolated conversations (start with `--max-concurrency 2`) |
+| [python/07_tool_calling.py](examples/python/07_tool_calling.py) | Two-turn tool calling (`tools` / `role="tool"`) and `response_format=json_schema` structured output |
 | [curl/text_chat.sh](examples/curl/text_chat.sh) | Text with curl |
 
 The SDK's C example has no HTTP counterpart.
@@ -105,7 +106,7 @@ python openai/examples/python/01_text_chat.py
 ## Limits
 
 - Context: 8192 tokens (8160 usable). Each message takes up to eight PNG or JPEG images, one audio clip of up to 20 seconds (WAV, FLAC or MP3), and one local video clip (MP4, MOV, MKV, WebM or AVI; embedded audio tracks up to 20 seconds are extracted automatically unless `video_options.use_audio` is `false`).
-- Text replies only: no speech output, reasoning, tools or structured output. Video inputs accept `video_options` (`sampling`, `fps`, `max_frames`, `min_frames`, `start_s`, `end_s`, `use_audio`); unsupported keys return HTTP 400 (`unsupported_parameter`), and `timings: true` includes `video_preprocess_ms`. Unsupported parameters are rejected with `unsupported_parameter`.
+- Text replies only: no speech output or reasoning. Tool calling and structured output (`json_object` / `json_schema`) are supported. Video inputs accept `video_options` (`sampling`, `fps`, `max_frames`, `min_frames`, `start_s`, `end_s`, `use_audio`); unsupported keys return HTTP 400 (`unsupported_parameter`), and `timings: true` includes `video_preprocess_ms`. Unsupported parameters are rejected with `unsupported_parameter`.
 - System prompt: defaults to `"You are a helpful assistant."` when omitted. Customize it with an initial `system` or `developer` message in Chat Completions, or `instructions` in Responses; an empty or whitespace-only value sends an empty system prompt instead of the default.
 - Sampling and length: omitting sampling parameters and `max_tokens` uses the universal SDK defaults — greedy decoding (`do_sample=False`, `temperature=1.0`, `top_p=1.0`, `top_k=0`, `repetition_penalty=1.0`, no presence or frequency penalty, `seed` 42) and unlimited output length until EOS or the usable context limit. Pass `temperature > 0` (or `top_p`/`top_k`) to enable sampling, `seed` to choose the random stream, `presence_penalty` / `frequency_penalty` (−2 to 2) or `repetition_penalty` to discourage repeats, or `max_tokens` / `max_output_tokens` to cap reply length. The same request gives the same reply alone or alongside concurrent requests.
 - Concurrency: defaults to `--max-concurrency 1` (one request at a time; up to 16 wait in order for 300 s). Pass `--max-concurrency N` (up to `64`) to run up to `N` concurrent streams and sessions on one loaded model, with per-conversation serialization and automatic LRU disk-snapshot eviction/restore.

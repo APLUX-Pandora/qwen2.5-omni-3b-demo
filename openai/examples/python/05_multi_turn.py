@@ -24,6 +24,8 @@ def ask(conversation_id, question, max_output_tokens=512):
         conversation=conversation_id,
         input=question,
         max_output_tokens=max_output_tokens,
+        temperature=0.0,
+        extra_body={"repetition_penalty": 1.0},
     )
     print(f"User: {question}")
     print(f"Assistant: {response.output_text}")

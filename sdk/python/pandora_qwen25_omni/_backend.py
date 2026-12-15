@@ -35,6 +35,7 @@ class _GenerationResult:
     text: str
     finish_reason: str
     statistics: object
+    tool_calls: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,21 @@ class _GenerationUpdate:
     text: str
     delta: str
     finish_reason: object = None
+    tool_call_deltas: tuple = ()
+
+
+def _flatten_tool_calls(raw):
+    out = []
+    for item in raw or ():
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") if isinstance(item.get("function"), dict) else item
+        out.append({
+            "id": str(item.get("id", "")),
+            "name": str(fn.get("name", "")),
+            "arguments": str(fn.get("arguments", "")),
+        })
+    return tuple(out)
 
 
 def _freeze(value):
@@ -89,7 +105,7 @@ class _Native:
             "model_open": [C.c_void_p, O, C.POINTER(H)], "model_query": [H, P], "model_close": [H],
             "cache_save": [H,O,P], "cache_load": [H,O,C.POINTER(H)], "model_count": [H,O,P], "cache_fork": [H,O,C.POINTER(H)],
             "request_create": [H, O, C.POINTER(H)], "request_plan": [H,P],
-            "cache_create": [H,C.POINTER(H)], "cache_query": [H,P], "cache_reset": [H], "cache_close": [H], "request_execute": [H, _Callback, C.c_void_p],
+            "cache_create": [H,C.POINTER(H)], "cache_query": [H,P], "cache_reset": [H], "cache_close": [H], "request_execute": [H, _Callback, C.c_void_p], "request_execute_v2": [H, _Callback, C.c_void_p],
             "request_cancel": [H], "request_result": [H, P], "request_release": [H],
             "video_inspect": [H, O, P], "video_preprocess": [H, O, P, C.POINTER(H)],
             "batch_tensor": [H, C.c_uint32, C.POINTER(_TensorView)], "batch_close": [H],
@@ -240,10 +256,17 @@ class _Model:
                     pass
 
 
-    def count_tokens(self, *, messages, past_key_values=None, max_new_tokens=None, video_options=None):
+    def count_tokens(self, *, messages, past_key_values=None, max_new_tokens=None, video_options=None,
+                     tools=None, tool_choice=None, parallel_tool_calls=None):
         extra = {"max_new_tokens": max_new_tokens}
         if video_options is not None:
             extra["video_options"] = video_options
+        if tools is not None:
+            extra["tools"] = tools
+        if tool_choice is not None:
+            extra["tool_choice"] = tool_choice
+        if parallel_tool_calls is not None:
+            extra["parallel_tool_calls"] = parallel_tool_calls
         values = self._request_values(messages, past_key_values, **extra)
         try:
             data = json.dumps(values, ensure_ascii=False, allow_nan=False).encode('utf-8')
@@ -349,18 +372,23 @@ class _Stream:
         @_Callback
         def callback(data, size, _):
             try:
-                chunk = C.string_at(data, size)
+                ev = json.loads(C.string_at(data, size).decode("utf-8"))
                 while not self._closing.is_set():
-                    try: self._queue.put(chunk, timeout=.05); return 0
+                    try: self._queue.put(ev, timeout=.05); return 0
                     except queue.Full: continue
                 return 1
             except BaseException as exc:
                 self._error = exc; return 1
         try:
-            self._native.call("request_execute", self._handle, callback, None)
+            self._native.call("request_execute_v2", self._handle, callback, None)
             d = self._native.query("request_result", self._handle)
             self._native_result = d
-            self._result = _GenerationResult(d["text"], d["finish_reason"], _freeze(d["statistics"]))
+            self._result = _GenerationResult(
+                d["text"],
+                d["finish_reason"],
+                _freeze(d["statistics"]),
+                _flatten_tool_calls(d.get("tool_calls")),
+            )
         except BaseException as exc: self._error = exc
         finally: self._done.set()
     def __iter__(self): return self
@@ -378,26 +406,30 @@ class _Stream:
                     self._thread = None
                 raise
         while True:
-            try: chunk = self._queue.get(timeout=.05)
+            try: ev = self._queue.get(timeout=.05)
             except queue.Empty:
                 if not self._done.is_set(): continue
                 if self._error is not None: raise self._error
                 cancelled = self._result is not None and self._result.finish_reason == "cancelled"
-                # Cancellation can reject an in-flight callback. Do not flush an
-                # incomplete UTF-8 suffix whose continuation was never delivered.
-                delta = self._decoder.decode(b"", final=not cancelled)
-                if delta:
-                    self._text += delta
-                    return _GenerationUpdate(self._text, delta)
                 if self._result is None: raise InferenceError("Missing native terminal result")
                 matches = (self._result.text.startswith(self._text) if cancelled else self._text == self._result.text)
                 if not matches: raise InferenceError("Streaming text disagrees with native result")
                 self._terminal = True
                 return _GenerationUpdate(self._text, "", self._result.finish_reason)
-            delta = self._decoder.decode(chunk)
-            if delta:
-                self._text += delta
-                return _GenerationUpdate(self._text, delta)
+            etype = ev.get("type")
+            if etype == "text_delta":
+                delta = ev.get("delta", "")
+                if delta:
+                    self._text += delta
+                    return _GenerationUpdate(self._text, delta)
+            elif etype == "tool_call_delta":
+                tc_delta = {
+                    "index": int(ev.get("index", 0)),
+                    "id": str(ev.get("id", "")),
+                    "name": str(ev.get("name", "")),
+                    "arguments": str(ev.get("arguments", "")),
+                }
+                return _GenerationUpdate(self._text, "", None, (tc_delta,))
     @property
     def result(self):
         self._check_pid()

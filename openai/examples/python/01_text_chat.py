@@ -15,6 +15,8 @@ print("models:", [m.id for m in client.models.list()])
 reply = client.chat.completions.create(
     model=MODEL,
     max_tokens=512,
+    temperature=0.0,
+    extra_body={"repetition_penalty": 1.0},
     messages=[{"role": "user", "content": QUESTION}],
 )
 print("Generate:", reply.choices[0].message.content)
@@ -22,6 +24,8 @@ print("Generate:", reply.choices[0].message.content)
 stream = client.chat.completions.create(
     model=MODEL,
     max_tokens=256,
+    temperature=0.0,
+    extra_body={"repetition_penalty": 1.0},
     stream=True,
     messages=[{"role": "user", "content": STREAM_QUESTION}],
 )

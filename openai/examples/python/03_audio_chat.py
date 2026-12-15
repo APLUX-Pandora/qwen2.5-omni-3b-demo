@@ -20,6 +20,8 @@ QUESTION = "What is the weather in the recording, and what activity does the spe
 reply = client.chat.completions.create(
     model=MODEL,
     max_tokens=512,
+    temperature=0.0,
+    extra_body={"repetition_penalty": 1.0},
     messages=[
         {"role": "system", "content": SYSTEM},
         {

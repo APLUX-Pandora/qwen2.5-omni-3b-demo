@@ -6,11 +6,16 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define Q25O_SDK_VERSION "1.3.0"
+#define Q25O_SDK_VERSION "1.4.0"
 #define Q25O_ABI_VERSION 1u
 typedef uint64_t q25o_handle;
 typedef struct {uint32_t struct_size;uint32_t abi_version;const char* data;uint64_t size;} q25o_json_options;
 typedef int32_t (*q25o_text_callback)(const char* data,uint64_t size,void* user);
+/* Structured streaming event callback (G9.0): event_json is a borrowed UTF-8 JSON object
+   such as {"type":"text_delta","delta":"..."} or
+   {"type":"tool_call_delta","index":0,"id":"...","name":"...","arguments":"..."}.
+   Return nonzero to request cooperative cancellation. */
+typedef int32_t (*q25o_event_callback)(const char* event_json,uint64_t size,void* user);
 enum {Q25O_OK=0,Q25O_INPUT=1,Q25O_UNSUPPORTED=2,Q25O_BUSY=3,Q25O_CLOSED=4,Q25O_INFERENCE=5,
       Q25O_RESOURCE=6,Q25O_BACKEND=7,Q25O_INTERNAL=8};
 /* Initialize handle outputs to 0 and char** outputs to NULL before calling.
@@ -77,6 +82,9 @@ int32_t q25o_request_plan(q25o_handle request,char**);
    Return nonzero to request cooperative cancellation. Do not reenter blocking
    model/cache/query/close calls from this callback; use the caller thread. */
 int32_t q25o_request_execute(q25o_handle,q25o_text_callback,void*);
+/* Backward-compatible v2 execution pushing structured JSON events (text_delta /
+   reasoning_delta / tool_call_delta). Pass NULL callback to collect only final result. */
+int32_t q25o_request_execute_v2(q25o_handle,q25o_event_callback,void*);
 int32_t q25o_request_cancel(q25o_handle);
 /* After execution, return caller-owned JSON with text, finish_reason, token
    sequences and statistics. Free the JSON with q25o_buffer_free. */

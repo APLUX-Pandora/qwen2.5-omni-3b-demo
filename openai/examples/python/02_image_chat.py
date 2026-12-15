@@ -25,6 +25,8 @@ def image(name):
 single = client.chat.completions.create(
     model=MODEL,
     max_tokens=512,
+    temperature=0.0,
+    extra_body={"repetition_penalty": 1.0},
     messages=[
         {"role": "system", "content": SYSTEM},
         {
@@ -41,6 +43,8 @@ print("Single image:", single.choices[0].message.content)
 two = client.chat.completions.create(
     model=MODEL,
     max_tokens=512,
+    temperature=0.0,
+    extra_body={"repetition_penalty": 1.0},
     messages=[
         {"role": "system", "content": SYSTEM},
         {

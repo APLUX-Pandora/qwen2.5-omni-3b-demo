@@ -382,11 +382,12 @@ require no release.
 
 ### Complete examples and Runtime
 
-The [examples index](../examples/README.md) links six numbered, directly
+The [examples index](../examples/README.md) links seven numbered, directly
 runnable Python scripts covering text and streaming (`01_text_chat.py`),
 single/multiple images (`02_image_chat.py`), audio (`03_audio_chat.py`),
 video chat and preprocessing (`04_video_chat.py`), multi-turn KV cache and
-context reset (`05_multi_turn.py`), and concurrent sessions (`06_concurrency.py`). The [SDK integration guide](README.md) links back to
+context reset (`05_multi_turn.py`), concurrent sessions (`06_concurrency.py`),
+and tool calling and structured output (`07_tool_calling.py`). The [SDK integration guide](README.md) links back to
 this reference. Hardware configuration and explicit Runtime ownership are described
 in [Runtime](RUNTIME_API.md).
 
@@ -394,3 +395,21 @@ in [Runtime](RUNTIME_API.md).
 
 The [C ABI guide](../docs/C_ABI.md), [public header](include/qwen25_omni.h)
 and [C example](../examples/c/infer_tensors.c) cover direct native integration.
+
+### Tool calling and structured output
+
+`model.capabilities` reports `tools=True`, `parallel_tool_calls=True`, `tool_format="qwen3"`, and `response_format=["text", "json_object", "json_schema"]`.
+
+`generate()` and `generate_stream()` accept the following optional keyword arguments (omitting them has zero overhead and preserves identical greedy output):
+
+| Parameter | Type | Default | Effect |
+| --- | --- | --- | --- |
+| `tools` | `list[dict] \| None` | `None` | OpenAI-format function tool definitions (`{"type": "function", "function": {"name", "description", "parameters"}}`). |
+| `tool_choice` | `str \| dict \| None` | `None` (`"auto"`) | `"auto"`, `"none"`, `"required"`, or `{"type": "function", "function": {"name": "..."}}`. |
+| `parallel_tool_calls` | `bool \| None` | `None` (`True`) | Set `False` to constrain generation to at most one tool call per turn. |
+| `response_format` | `dict \| None` | `None` (`{"type": "text"}`) | `{"type": "text"}`, `{"type": "json_object"}`, or `{"type": "json_schema", "json_schema": {"name": "...", "schema": {...}}}`. Cannot be combined with active `tools`. |
+
+- **Results and streaming**: `GenerationResult.tool_calls` returns a flat list of `{"id", "name", "arguments"}` dicts and sets `finish_reason="tool_calls"` when tool calls are emitted. During `generate_stream()`, `GenerationUpdate.tool_call_deltas` yields streaming deltas `[{"index", "id", "name", "arguments"}]`.
+- **Multi-turn KV cache reuse**: After a turn finishes with `finish_reason="tool_calls"`, `DynamicCache` commits the turn normally. Pass the tool result(s) as `[{"role": "tool", "tool_call_id": tc["id"], "name": tc["name"], "content": "..."}]` on the next call with the same `past_key_values=cache` to reuse the cached KV (`cached_tokens > 0`). Stateless multi-turn requests also accept `assistant` messages with `tool_calls` followed by `role="tool"` messages.
+- **Token counting**: `count_tokens(..., tools=..., tool_choice=..., parallel_tool_calls=...)` includes the rendered tools system prompt in `input_tokens`.
+- **Recommended sampling (`models.json`)**: `models.json` records `recommended_generation` as the single source of truth (`source`: upstream `Qwen/Qwen2.5-Omni-3B` `generation_config.json` and `README.md`, which specify no sampling overrides and default to greedy decoding: `do_sample=False, repetition_penalty=1.0`). Omitting sampling parameters in SDK/API calls always uses the fixed universal greedy default and unlimited output length.

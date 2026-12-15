@@ -91,7 +91,13 @@ with LanguageModel.from_pretrained("models") as model:
     print(result.text)
 ```
 
-Omitting `max_new_tokens` and sampling arguments uses the SDK defaults (greedy decoding and unlimited length until EOS or the context limit). Pass `max_concurrency=N` to `from_pretrained()` to serve concurrent sessions on one loaded model; see [Python API](sdk/PYTHON_API.md) and [06_concurrency.py](examples/python/06_concurrency.py).
+Omitting sampling parameters defaults to greedy decoding. Recommended sampling profiles (from `models.json`):
+
+| Mode | `do_sample` | `repetition_penalty` |
+| --- | --- | --- |
+| Default (all modalities) | `False` | `1.0` |
+
+Pass `max_concurrency=N` to `from_pretrained()` to serve concurrent sessions on one loaded model; see [Python API](sdk/PYTHON_API.md) and [06_concurrency.py](examples/python/06_concurrency.py).
 
 Run the text example from the repository root:
 
@@ -125,6 +131,8 @@ reply = client.chat.completions.create(
     model="qwen2.5-omni-3b",
     messages=[{"role": "user", "content": "请用一句话介绍你自己。"}],
     max_tokens=512,
+    temperature=0.0,
+    extra_body={"repetition_penalty": 1.0},
 )
 print(reply.choices[0].message.content)
 ```

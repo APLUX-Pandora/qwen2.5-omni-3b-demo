@@ -19,7 +19,7 @@ _STATISTIC_KEYS = (
     'generated_tokens', 'generated_tokens_including_eos', 'mrope_grid_count',
     'preprocess_ms', 'vision_ms', 'vision_invoke_ms', 'video_preprocess_ms', 'video_count', 'video_frames', 'video_units', 'video_tokens', 'video_preprocess_observed_cpus', 'audio_invoke_ms_list',
     'lm_ttft_ms', 'decode_tokens_per_second', 'total_native_request_ms',
-    'cached_tokens', 'prefill_tokens_per_second', 'vision_ms', 'audio_encode_ms',
+    'cached_tokens', 'prefill_tokens_per_second', 'audio_encode_ms',
     'generation_config',
 )
 
@@ -31,6 +31,7 @@ class GenerationResult:
     finish_reason: str
     statistics: Mapping[str, object] = field(default_factory=dict, repr=False)
     thinking: str = ""
+    tool_calls: list = field(default_factory=list)
 
     def __post_init__(self):
         values = {
@@ -70,6 +71,7 @@ class GenerationUpdate:
     audio_delta: object = None
     thinking_delta: str = ""
     thinking: str = ""
+    tool_call_deltas: list = field(default_factory=list)
 
 
 class DynamicCache:
@@ -270,26 +272,60 @@ def _validate_video_options(video_options, base=None):
     return out
 
 
-def _messages(messages, video_options=None):
+def _messages(messages, video_options=None, *, continuation=False):
     if not isinstance(messages, (list, tuple)) or not messages:
         raise InputError('messages must be a nonempty ordered sequence')
-    result, expected = [], 'user'
+    result, prev_role = [], None
     for index, message in enumerate(messages):
-        if not isinstance(message, dict) or 'role' not in message or 'content' not in message:
+        if not isinstance(message, dict) or 'role' not in message:
             raise InputError('Expected role/content messages')
         role = message['role']
         extra_keys = set(message) - {'role', 'content'}
-        if extra_keys:
-            if role == 'assistant' and extra_keys == {'thinking'}:
-                if message['thinking'] is not None and not isinstance(message['thinking'], str):
-                    raise InputError('Assistant thinking must be a string')
-            else:
+        if role == 'assistant':
+            if not extra_keys <= {'thinking', 'tool_calls'}:
                 raise InputError('Expected role/content messages')
-        if not (index == 0 and role == 'system'):
-            if role != expected:
-                raise InputError('Invalid message role order')
-            expected = 'assistant' if role == 'user' else 'user'
-        content = message['content']
+            if 'thinking' in message and message['thinking'] is not None and not isinstance(message['thinking'], str):
+                raise InputError('Assistant thinking must be a string')
+            if 'tool_calls' in message and message['tool_calls'] is not None:
+                if not isinstance(message['tool_calls'], (list, tuple)):
+                    raise InputError('Assistant tool_calls must be a list')
+            content = '' if message.get('content') is None else message['content']
+        elif role == 'tool':
+            if not extra_keys <= {'tool_call_id', 'name'} or 'content' not in message:
+                raise InputError('Expected tool role/content messages')
+            if 'tool_call_id' in message and message['tool_call_id'] is not None and not isinstance(message['tool_call_id'], str):
+                raise InputError('tool_call_id must be a string')
+            if 'name' in message and message['name'] is not None and not isinstance(message['name'], str):
+                raise InputError('tool name must be a string')
+            content = message['content']
+        elif role in ('system', 'user'):
+            if extra_keys or 'content' not in message:
+                raise InputError('Expected role/content messages')
+            content = message['content']
+        else:
+            raise InputError('Invalid message role')
+        if continuation:
+            if role in ('system', 'assistant'):
+                raise InputError('Continuation requires new user or tool message(s)')
+            if index > 0 and (prev_role != 'tool' or role != 'tool'):
+                raise InputError('Continuation requires one user message or one or more tool messages')
+        else:
+            if index == 0:
+                if role not in ('system', 'user'):
+                    raise InputError('Invalid message role order')
+            elif prev_role == 'system':
+                if role != 'user':
+                    raise InputError('Invalid message role order')
+            elif prev_role == 'user':
+                if role != 'assistant':
+                    raise InputError('Invalid message role order')
+            elif prev_role == 'assistant':
+                if role not in ('user', 'tool'):
+                    raise InputError('Invalid message role order')
+            elif prev_role == 'tool':
+                if role not in ('tool', 'assistant'):
+                    raise InputError('Invalid message role order')
+        prev_role = role
         if isinstance(content, str):
             content = [{'type': 'text', 'text': content}]
         if not isinstance(content, (list, tuple)):
@@ -332,9 +368,17 @@ def _messages(messages, video_options=None):
             kind = part['type']
             if kind != 'text':
                 part[kind] = _local_media(part[kind], kind)
-        result.append(dict(role=role, content=parts))
-    if result[-1]['role'] != 'user':
-        raise InputError('Last message must be user')
+        entry = dict(role=role, content=parts)
+        if role == 'assistant' and message.get('tool_calls') is not None:
+            entry['tool_calls'] = list(message['tool_calls'])
+        if role == 'tool':
+            if message.get('tool_call_id') is not None:
+                entry['tool_call_id'] = message['tool_call_id']
+            if message.get('name') is not None:
+                entry['name'] = message['name']
+        result.append(entry)
+    if result[-1]['role'] not in ('user', 'tool'):
+        raise InputError('Last message must be user or tool')
     return result
 
 
@@ -385,6 +429,8 @@ class LanguageModel:
         values.update(api='LM v2', outputs=['text'], audio_output=False, multi_turn=True,
                       cache_seed_history=True, thinking=False, thinking_history='upstream',
                       default_system_prompt=values.get('default_system_prompt', 'You are a helpful assistant.'),
+                      tools=True, parallel_tool_calls=True, tool_format='qwen3',
+                      response_format=['text', 'json_object', 'json_schema'],
                       audio_streaming=False, video_input=True,
                       streaming=bool(values.get('text_streaming')), cross_turn_cache=True,
                       max_concurrency=int(values.get('max_concurrency', 1)),
@@ -447,13 +493,16 @@ class LanguageModel:
     def generate(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
                  top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None,
                  frequency_penalty=None, seed=None, thinking=False, return_audio=False,
-                 past_key_values=None, video_options=None):
+                 past_key_values=None, video_options=None, tools=None, tool_choice=None,
+                 parallel_tool_calls=None, response_format=None):
         with self.generate_stream(messages, max_new_tokens=max_new_tokens, do_sample=do_sample,
                                   temperature=temperature, top_p=top_p, top_k=top_k,
                                   repetition_penalty=repetition_penalty, presence_penalty=presence_penalty,
                                   frequency_penalty=frequency_penalty, seed=seed, thinking=thinking,
                                   return_audio=return_audio, past_key_values=past_key_values,
-                                  video_options=video_options) as stream:
+                                  video_options=video_options, tools=tools, tool_choice=tool_choice,
+                                  parallel_tool_calls=parallel_tool_calls,
+                                  response_format=response_format) as stream:
             for _ in stream:
                 pass
             return stream.result
@@ -461,18 +510,31 @@ class LanguageModel:
     def generate_stream(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
                         top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None,
                         frequency_penalty=None, seed=None, thinking=False,
-                        return_audio=False, past_key_values=None, video_options=None):
+                        return_audio=False, past_key_values=None, video_options=None,
+                        tools=None, tool_choice=None, parallel_tool_calls=None,
+                        response_format=None):
         options = self._options(max_new_tokens, do_sample, temperature, top_p, top_k,
                                 repetition_penalty, return_audio, thinking=thinking,
                                 presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
                                 seed=seed)
+        if parallel_tool_calls is not None and type(parallel_tool_calls) is not bool:
+            raise InputError('parallel_tool_calls must be bool')
+        if tools is not None:
+            options["tools"] = tools
+        if tool_choice is not None:
+            options["tool_choice"] = tool_choice
+        if parallel_tool_calls is not None:
+            options["parallel_tool_calls"] = parallel_tool_calls
+        if response_format is not None:
+            options["response_format"] = response_format
         vopts = _validate_video_options(video_options) if video_options is not None else None
         if vopts is not None:
             options["video_options"] = vopts
-        messages = _messages(messages, video_options=vopts)
         cache = past_key_values
         if cache is not None and not isinstance(cache, DynamicCache):
             raise InputError('Expected this SDK DynamicCache')
+        continuation = bool(cache is not None and cache._cache is not None and cache.query().get('turns', 0) > 0)
+        messages = _messages(messages, video_options=vopts, continuation=continuation)
         native = cache._acquire(self) if cache is not None else None
         try:
             # Native request creation has already decoded the media when it returns.
@@ -511,18 +573,24 @@ class LanguageModel:
         )
 
     def count_tokens(self, messages, *, thinking=False, return_audio=False,
-                     past_key_values=None, max_new_tokens=None, video_options=None):
+                     past_key_values=None, max_new_tokens=None, video_options=None,
+                     tools=None, tool_choice=None, parallel_tool_calls=None):
         """Plan the token budget for a request without running inference or binding an empty cache."""
         self._options(max_new_tokens, None, None, None, None, None, return_audio, thinking=thinking)
+        if parallel_tool_calls is not None and type(parallel_tool_calls) is not bool:
+            raise InputError('parallel_tool_calls must be bool')
         vopts = _validate_video_options(video_options) if video_options is not None else None
-        messages = _messages(messages, video_options=vopts)
         cache = past_key_values
         if cache is not None and not isinstance(cache, DynamicCache):
             raise InputError('Expected this SDK DynamicCache')
+        continuation = bool(cache is not None and cache._cache is not None and cache.query().get('turns', 0) > 0)
+        messages = _messages(messages, video_options=vopts, continuation=continuation)
         native = cache._acquire(self, bind=False) if cache is not None else None
         try:
             return self._model.count_tokens(messages=messages, past_key_values=native,
-                                            max_new_tokens=max_new_tokens, video_options=vopts)
+                                            max_new_tokens=max_new_tokens, video_options=vopts,
+                                            tools=tools, tool_choice=tool_choice,
+                                            parallel_tool_calls=parallel_tool_calls)
         finally:
             if cache is not None:
                 cache._release()
@@ -564,12 +632,12 @@ class _GenerationStream:
             self._text = update.text
             if update.finish_reason is not None:
                 self._finish()
-            return GenerationUpdate(update.delta, update.text, update.finish_reason)
+            return GenerationUpdate(update.delta, update.text, update.finish_reason, tool_call_deltas=list(update.tool_call_deltas))
 
     def _finish(self):
         raw = self._stream.result
         text = raw.text   # cancelled: the answer the cache keeps (cache_turn_rollback)
-        self._result = GenerationResult(text, None, raw.finish_reason, raw.statistics)
+        self._result = GenerationResult(text, None, raw.finish_reason, raw.statistics, tool_calls=list(raw.tool_calls))
         try:
             self._stream.close()
         finally:
@@ -599,7 +667,7 @@ class _GenerationStream:
             raw = self._stream._result
             if raw is not None:
                 text = raw.text   # cancelled: the answer the cache keeps (cache_turn_rollback)
-                self._result = GenerationResult(text, None, raw.finish_reason, raw.statistics)
+                self._result = GenerationResult(text, None, raw.finish_reason, raw.statistics, tool_calls=list(raw.tool_calls))
             else:
                 self._result = GenerationResult('', None, 'cancelled')
             self._closed = True

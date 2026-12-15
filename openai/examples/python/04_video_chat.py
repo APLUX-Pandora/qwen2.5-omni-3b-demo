@@ -32,7 +32,8 @@ try:
             }
         ],
         max_output_tokens=256,
-        extra_body={"timings": True},
+        temperature=0.0,
+        extra_body={"repetition_penalty": 1.0, "timings": True},
     )
     print("Full video:", full.output_text)
 
@@ -49,7 +50,9 @@ try:
             }
         ],
         max_output_tokens=128,
+        temperature=0.0,
         extra_body={
+            "repetition_penalty": 1.0,
             "video_options": {"sampling": "fps", "fps": 2.0, "max_frames": 4, "start_s": 2.0, "end_s": 4.0, "use_audio": False},
             "timings": True,
         },

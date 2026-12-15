@@ -42,11 +42,13 @@ def main():
     parser.add_argument("--tls-key", default=None)
     args = parser.parse_args()
 
-    # SDK defaults: greedy decoding and unlimited output length (0 -> WebConfig(max_tokens=None)).
+    # Recommended generation from models.json (upstream Qwen/Qwen2.5-Omni-3B defaults to greedy decoding).
     web = WebConfig(
         title="Qwen2.5-Omni 3B",
         description="Text chat with images, audio, and local video (frames + audio track); text replies.",
         max_tokens=args.max_tokens or None,
+        temperature=0.0,
+        repetition_penalty=1.0,
         examples=[
             {"title": "Text chat", "text": "Introduce yourself in two sentences."},
             {"title": "Describe an image", "text": "What shapes and colours are in this image?",

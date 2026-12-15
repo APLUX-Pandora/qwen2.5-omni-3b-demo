@@ -10,6 +10,7 @@
 | [python/04_video_chat.py](python/04_video_chat.py) | Probe a local video clip, ask an audiovisual question, preprocess a time slice, count tokens, and query the slice. |
 | [python/05_multi_turn.py](python/05_multi_turn.py) | Reuse one `DynamicCache` across three turns, inspect context usage (`system_tokens` / `turn_tokens`), and reset context with `reset()`. |
 | [python/06_concurrency.py](python/06_concurrency.py) | Run concurrent streaming turns across isolated `DynamicCache` sessions on one loaded model (`max_concurrency=2`). |
+| [python/07_tool_calling.py](python/07_tool_calling.py) | Run a two-turn tool-calling loop with `DynamicCache` KV reuse and a `json_schema` structured output query. |
 | [c/infer_tensors.c](c/infer_tensors.c) | Prepare input tensors, generate text, and read the result through the C ABI. |
 
 The media examples use the geometric images, English speech, and video clip in [assets](assets/).
@@ -125,6 +126,25 @@ max_concurrency: 2
 [Session B] Assistant (9 chunks): 你好，小王。很高兴认识你。
 [Session B] User: 我叫什么？
 [Session B] Assistant (5 chunks): 你叫小王。
+```
+
+### 07_tool_calling.py
+
+Run a two-turn tool-calling loop with `DynamicCache` KV reuse, then extract structured JSON with `response_format=json_schema`.
+
+```bash
+python examples/python/07_tool_calling.py
+```
+
+Output:
+
+```text
+Turn 1 finish_reason: tool_calls
+Turn 1 tool_calls: [{"id": "call_90a1b2c30001", "name": "get_weather", "arguments": "{\"city\":\"Tokyo\"}"}]
+Turn 1 stream deltas: 1
+Turn 2 answer: The current weather in Tokyo is sunny with a temperature of 22 degrees Celsius.
+Turn 2 cached_tokens: 187
+Structured JSON: {"city": "Tokyo", "condition": "sunny", "temperature_c": 22}
 ```
 
 ## C example

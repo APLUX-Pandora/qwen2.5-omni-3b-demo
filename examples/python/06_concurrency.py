@@ -20,6 +20,8 @@ def run_session(model, label, turns):
                 [{"role": "user", "content": question}],
                 past_key_values=cache,
                 max_new_tokens=128,
+                do_sample=False,
+                repetition_penalty=1.0,
             ) as stream:
                 for update in stream:
                     if update.delta:
