@@ -1,14 +1,14 @@
 # Qwen2.5-Omni-3B SDK
 
-Load the encrypted Qwen2.5-Omni-3B model and generate text from ordered text, image, audio, and local video messages.
+Load the encrypted Qwen2.5-Omni-3B PNPU model and generate text from ordered text, image, audio, and local video messages.
 
 ## What's included
 
 | Path | Content |
 | --- | --- |
 | `pandora_qwen25_omni/` | Python package (`from pandora_qwen25_omni import LanguageModel`) |
-| `include/` | C header |
-| `lib/` | Prebuilt native library with its QNN runtime |
+| `include/` | C headers (`qwen25_omni.h`, `pandora_runtime.h`) |
+| `lib/` | Prebuilt PNPU native library (`libqwen25_omni.so`), Hexagon DSP runtime libraries (`lib/pnpu/`), and bundled LGPL FFmpeg libraries (`lib/ffmpeg/`) |
 | `SHA256SUMS` | Checksums of the shipped files |
 
 ## Install
@@ -24,25 +24,40 @@ The device must pass `sudo lms check`. The SDK does not install LMS or drivers a
 
 ## Usage
 
+Omitting sampling parameters defaults to greedy decoding. Recommended sampling profiles:
+
+| Mode | `do_sample` | `repetition_penalty` |
+| --- | --- | --- |
+| Default (Text / Vision / Audio / Video) | `False` | `1.0` |
+
 ```python
 from pandora_qwen25_omni import LanguageModel
 
-with LanguageModel.from_pretrained("models") as model:
-    messages = [{"role": "user", "content": "请用一句话介绍你自己。"}]
+with LanguageModel.from_pretrained(
+    "models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu",
+    mmproj_file="models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu",
+    context_length=8192,
+) as model:
     result = model.generate(
-        messages,
-        max_new_tokens=512,
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": "examples/assets/shapes.png"},
+                    {"type": "text", "text": "What shapes and colours are in this image?"},
+                ],
+            }
+        ],
         do_sample=False,
         repetition_penalty=1.0,
     )
     print(result.text)
 ```
 
-The Demo requests up to 512 new tokens with greedy decoding. When sampling parameters are omitted, the SDK uses its universal defaults (greedy decoding, no penalties). Omitting a `system` message uses the default system prompt `"You are a helpful assistant."`; add an initial `{"role": "system", "content": "..."}` message to customize it, or pass an empty or whitespace-only string for an empty system prompt. See the Python API reference for the full SDK defaults.
-
 ## Documentation
 
 - [Python API](PYTHON_API.md)
+- [Runtime](RUNTIME_API.md)
 - [C ABI](../docs/C_ABI.md)
 - [Examples](../examples/README.md)
 - [Licensing](../LICENSING.md)

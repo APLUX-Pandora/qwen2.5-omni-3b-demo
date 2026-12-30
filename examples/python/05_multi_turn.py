@@ -1,10 +1,13 @@
 """Multi-turn KV cache reuse, context inspection, and explicit cache.reset()."""
+from pathlib import Path
+
 from pandora_qwen25_omni import DynamicCache, LanguageModel
 
-MODEL_DIR = "models"
+MODEL_FILE = Path("models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu")
+MMPROJ_FILE = Path("models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu")
 QUESTIONS = ("我叫小秦。", "我叫什么？", "用英文回答上一题。")
 
-with LanguageModel.from_pretrained(MODEL_DIR) as model, DynamicCache() as cache:
+with LanguageModel.from_pretrained(MODEL_FILE, mmproj_file=MMPROJ_FILE) as model, DynamicCache() as cache:
     for question in QUESTIONS:
         result = model.generate(
             [{"role": "user", "content": question}],
@@ -26,18 +29,14 @@ with LanguageModel.from_pretrained(MODEL_DIR) as model, DynamicCache() as cache:
     )
 
     cache.reset()
-    reset_info = cache.query()
-    print(
-        f"After reset: turns={reset_info['turns']} "
-        f"used={reset_info['logical_history_tokens']} "
-        f"system={reset_info['system_tokens']} "
-        f"turn_tokens={list(reset_info['turn_tokens'])}"
-    )
+    after = cache.query()
+    print(f"After reset: turns={after['turns']} used={after['logical_history_tokens']} valid={after['valid']}")
+
     fresh = model.generate(
-        [{"role": "user", "content": "我叫什么？"}],
+        [{"role": "user", "content": "用一句话说明 KV 缓存重置的作用。"}],
         past_key_values=cache,
         max_new_tokens=128,
         do_sample=False,
         repetition_penalty=1.0,
     )
-    print("After reset answer:", fresh.text)
+    print("After reset reply:", fresh.text)

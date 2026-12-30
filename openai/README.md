@@ -7,10 +7,10 @@ Chat with Qwen2.5-Omni-3B about text, images, audio, and local video from any Op
 On the device, from the Demo root, after [Install](../README.md#1-install) and [Get the model](../README.md#2-get-the-model):
 
 ```bash
-sh openai/start.sh            # API + Web page (default)
-sh openai/start.sh --no-web   # API only
-sh openai/start.sh --no-web --max-concurrency 2   # concurrent sessions/requests on one model
-sh openai/start.sh --no-async-init                # disable default asynchronous model initialization
+sh openai/start.sh --model-file models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu --mmproj-file models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu            # API + Web page
+sh openai/start.sh --model-file models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu --mmproj-file models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu --no-web   # API only
+sh openai/start.sh --model-file models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu --mmproj-file models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu --no-web --max-concurrency 2   # concurrent sessions/requests on one model
+sh openai/start.sh --model-file models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu --mmproj-file models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu --no-async-init                # disable default parallel model initialization
 ```
 
 Leave it running. In a second terminal on the device, enter the Demo root and call it with curl:
@@ -26,7 +26,7 @@ POST http://localhost:7860/v1/chat/completions
 {"model": "qwen2.5-omni-3b", "max_tokens": 512, "temperature": 0.0, "repetition_penalty": 1.0, "messages": [{"role": "user", "content": "请用一句话介绍你自己。"}]}
 
 answer: 我是来自阿里云的超大规模语言模型，我叫通义千问。
-usage: {'prompt_tokens': 25, 'completion_tokens': 17, 'total_tokens': 42, 'prompt_tokens_details': {'cached_tokens': 3}}
+usage: {'prompt_tokens': 25, 'completion_tokens': 17, 'total_tokens': 42, 'prompt_tokens_details': {'cached_tokens': 0}}
 ```
 
 Or with the OpenAI Python client:
@@ -92,7 +92,7 @@ The page takes text, up to eight images, one audio clip (a file or the microphon
 Start the server with an API key of your choice in a file:
 
 ```text
-sh openai/start.sh --api-key-file <key-file>
+sh openai/start.sh --model-file models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu --mmproj-file models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu --api-key-file <key-file>
 ```
 
 On the other machine, clone this repository, install the client dependency (`pip install -r openai/requirements.txt`), copy `run/tls/cert.pem` from the device, then run any example there:
@@ -106,11 +106,27 @@ python openai/examples/python/01_text_chat.py
 
 ## Limits
 
-- Context: 8192 tokens (8160 usable). Each message takes up to eight PNG or JPEG images, one audio clip of up to 20 seconds (WAV, FLAC or MP3), and one local video clip (MP4, MOV, MKV, WebM or AVI; extracts visual frames only via bundled LGPL FFmpeg—pass audio separately via audio input).
+- Context: 8192 tokens by default (configurable via `--context-length` up to 32768). Each message takes up to eight PNG or JPEG images, one audio clip of up to 20 seconds (WAV, FLAC or MP3), and one local video clip (MP4, MOV, MKV, WebM or AVI; extracts visual frames only via bundled LGPL FFmpeg—pass audio separately via audio input).
 - Text replies only: no speech output or reasoning. Tool calling and structured output (`json_object` / `json_schema`) are supported. Video inputs accept `video_options` (`sampling`, `fps`, `max_frames`, `min_frames`, `start_s`, `end_s`); unsupported keys return HTTP 400 (`unsupported_parameter`), and `timings: true` includes `video_preprocess_ms`. Unsupported parameters are rejected with `unsupported_parameter`.
 - System prompt: defaults to `"You are a helpful assistant."` when omitted. Customize it with an initial `system` or `developer` message in Chat Completions, or `instructions` in Responses; an empty or whitespace-only value sends an empty system prompt instead of the default.
-- Sampling and length: omitting sampling parameters and `max_tokens` uses the universal SDK defaults — greedy decoding (`do_sample=False`, `temperature=1.0`, `top_p=1.0`, `top_k=0`, `repetition_penalty=1.0`, no presence or frequency penalty, `seed` 42) and unlimited output length until EOS or the usable context limit. Pass `temperature > 0` (or `top_p`/`top_k`) to enable sampling, `seed` to choose the random stream, `presence_penalty` / `frequency_penalty` (−2 to 2) or `repetition_penalty` to discourage repeats, or `max_tokens` / `max_output_tokens` to cap reply length. The same request gives the same reply alone or alongside concurrent requests.
-- Initialization: asynchronous multi-shard initialization is enabled by default (`async_init=True`); pass `--no-async-init` to `openai/start.sh` to force synchronous loading (`--async-init` is accepted for explicit opt-in).
+- Sampling, prefill precision, and length: omitting sampling parameters and `max_tokens` uses the universal SDK defaults — greedy decoding (`do_sample=False`, `temperature=1.0`, `top_p=1.0`, `top_k=0`, `repetition_penalty=1.0`, no presence or frequency penalty, `seed` 42), `prefill_error_threshold=0` (full-speed single-pass prefill; pass `1..99` such as `10` or `20` for higher prefill accuracy), and unlimited output length until EOS or the usable context limit.
+- Initialization: parallel initialization is enabled by default (`async_init=True`, `--load-threads 3`); pass `--no-async-init` to `openai/start.sh` to force serial loading (`--async-init` is accepted for explicit opt-in).
 - Concurrency: defaults to `--max-concurrency 1` (one request at a time; up to 16 wait in order for 300 s). Pass `--max-concurrency N` (up to `64`) to run up to `N` concurrent streams and sessions on one loaded model, with per-conversation serialization and automatic LRU disk-snapshot eviction/restore.
 
 See [HTTP_API.md](HTTP_API.md) for every endpoint, field and error.
+
+## Server CLI options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--model-file` | — | Encrypted main `.pnpu` file (required). |
+| `--mmproj-file` | — | Encrypted multimodal `.pnpu` file (for image/audio/video). |
+| `--context-length` | `auto` | Context window (`auto` = 8192, range 512–32768). |
+| `--kv-cache-type` | `auto` | KV cache precision (`auto` = `q8_0`, `q8_0`, `f16`). |
+| `--max-image-tokens` | `auto` | Max visual tokens per image (`auto` = 1024). |
+| `--max-video-tokens` | `auto` | Max visual tokens per video (`auto` = 1500). |
+| `--load-threads` | `3` | Parallel init threads when `async_init` is enabled. |
+| `--max-concurrency` | `1` | Max concurrent sessions/requests. |
+| `--no-async-init` | disabled | Disable parallel initialization (use serial loading). |
+| `--max-tokens` | `0` | Longest Web page reply in tokens (`0` = unlimited). |
+| `--no-web` | disabled | Serve HTTP API only without Web UI. |

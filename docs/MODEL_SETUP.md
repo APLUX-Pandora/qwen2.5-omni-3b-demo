@@ -4,35 +4,36 @@
 
 - A compatible Linux device with Aidlux LMS (`sudo lms check` returns true), drivers, DSP firmware and BSP/FastRPC support.
 - Python 3.10–3.12 in the Demo environment (see [Install](../README.md#1-install)).
-- The SDK includes its QNN runtime libraries. Do not install QNN separately or set QNN paths.
+- The SDK includes its PNPU runtime libraries. Do not install separate NPU runtime packages or override library paths.
 
 ## Targets
 
-On the device, read its SoC ID and choose the matching target folder:
-
-```bash
-cat /sys/devices/soc0/soc_id
-```
+A single unified encrypted `.pnpu` package pair runs on every supported SoC below (QCS6490 is not supported):
 
 | SoC ID | SoC | Target folder |
 | --- | --- | --- |
-| 603 | QCS8550 | `qcs8550_qnn248` |
-| 702 | QCS8625 | `qcs8625_qnn248` |
-| 675 | QCS8275 | `qcs8275_qnn248` (also accepts `qcs8625_qnn248`) |
-| 676 | QCS9075 | `qcs9075_qnn248` |
+| 603 | QCS8550 | `targets/pnpu/` |
+| 702 | QCS8625 | `targets/pnpu/` |
+| 675 | QCS8275 | `targets/pnpu/` |
+| 676 | QCS9075 | `targets/pnpu/` |
+
+| File | Role | Quantization |
+| --- | --- | --- |
+| `targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu` | Language backbone | Q4_K_M |
+| `targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu` | Vision & audio projector | Q8_0 |
 
 ## Download
 
-From the Demo root, in the activated environment, download the shared resources once and then one target:
+From the Demo root, in the activated environment, download the encrypted PNPU model files:
 
 ```bash
-hf download APLUX-Pandora/Qwen2.5-Omni-3B --local-dir models --exclude "targets/*" --exclude "media/*" --exclude README.md --exclude .gitattributes
-hf download APLUX-Pandora/Qwen2.5-Omni-3B --local-dir models --include "targets/<target-folder>/*"
+hf download APLUX-Pandora/Qwen2.5-Omni-3B \
+  --include "targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu" \
+  --include "targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu" \
+  --local-dir models
 ```
 
-Run `hf auth login` first if the repository is private. Keep one target per model folder: to switch devices, move the old `targets/` folder out or download into a new folder.
-
-Replace `<target-folder>` with the folder for your SoC.
+Run `hf auth login` first if the repository is private. `hf download` verifies each large file's checksum.
 
 ## Folder layout
 
@@ -40,27 +41,18 @@ After the download, `models/` looks like this:
 
 ```text
 models/
-  models.json
-  SHA256SUMS
-  tokenizer.json
-  embedding.bin
-  prefix/
-  processor/
-  vision/
   targets/
-    <target-folder>/
-      *.aidem
+    pnpu/
+      Qwen2.5-Omni-3B-Q4_K_M.pnpu
+      mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu
 ```
 
-The SDK reads `models.json`, checks that the shared resources and one complete target are present, and reports what is missing. `hf download` verifies each large file's checksum.
-
-The SDK selects the target for the device's SoC and checks file sizes during loading. It reads the Genie dialog and HTP settings from the encrypted model package.
+Pass the downloaded `.pnpu` paths explicitly (`model_file` / `mmproj_file` in Python, or `--model-file` / `--mmproj-file` in `openai/start.sh`). Unencrypted or tampered model files are rejected at load time with `InputError`; live AidLux LMS authorization is checked once per model open.
 
 ## Troubleshooting
 
 | Message or symptom | What to do |
 | --- | --- |
-| Missing resource or incomplete target | Repeat both download commands in the same model folder and check the target name. |
-| More than one complete target for the device | Keep one matching target in the model folder. |
-| Model target does not match the device | Check the device SoC and download its target into a fresh model folder. |
-| LMS activation fails | Check activation on the device before retrying. |
+| Model file not found | Check the `--model-file` and `--mmproj-file` paths and repeat the `hf download` command. |
+| Invalid, unencrypted, or tampered model package (`InputError`) | Ensure you pass the encrypted `.pnpu` files downloaded from `APLUX-Pandora/Qwen2.5-Omni-3B` under `targets/pnpu/`. |
+| LMS activation fails | Run `sudo lms check` on the device and confirm it returns true before retrying. |

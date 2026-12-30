@@ -4,7 +4,7 @@
 
 ## Build and link
 
-From the Demo root, compile against the shipped header and library; the library carries its QNN runtime:
+From the Demo root, compile against the shipped header and library; the library carries its PNPU runtime:
 
 Follow the [SDK installation steps](../sdk/README.md#install) in the active Python environment before compiling. For deployments without Python, put the wheel's Runtime shared library where the system loader can find it.
 
@@ -37,7 +37,7 @@ For tensor input, open a processor, prepare a batch, and create the request from
 | `q25o_processor_template`, `q25o_processor_decode` | Render/tokenize messages or decode token IDs | Status |
 | `q25o_processor_process`, `q25o_batch_tensor`, `q25o_batch_close` | Prepare, inspect, and release an input tensor batch | Status |
 | `q25o_cache_create`, `q25o_cache_query`, `q25o_cache_reset`, `q25o_cache_close` | Create, inspect, reset, or close one model's cache | Status |
-| `q25o_cache_save`, `q25o_cache_load`, `q25o_cache_fork` | Save an idle completed cache, restore a cache, or rebuild a suffix into a separate cache | Status |
+| `q25o_cache_save`, `q25o_cache_load` (`q25o_cache_fork` unsupported) | Save an idle completed cache or restore a cache; `q25o_cache_fork` is unsupported on PNPU (returns `Q25O_UNSUPPORTED` — use `q25o_cache_reset` + `cache_seed_history`) | Status |
 | `q25o_request_create`, `q25o_request_create_tensors`, `q25o_request_plan` | Create a request from messages or tensors and inspect its token plan | Status |
 | `q25o_request_execute`, `q25o_request_execute_v2`, `q25o_request_cancel`, `q25o_request_result`, `q25o_request_release` | Execute (text callback or structured v2 event callback), cancel, read the result, and release the request | Status |
 | `q25o_last_error` | Read the last error on this thread | Borrowed JSON |
@@ -52,13 +52,12 @@ optional generation value may be omitted or set to JSON `null` for its default.
 
 | Function | Required keys | Optional keys and defaults |
 | --- | --- | --- |
-| `q25o_model_open` | None | `model_dir` (string) defaults to `models`, where the SDK uses the manifest at the root or discovers a single package in an immediate child. `target` (string) selects a manifest target. Omit it to select the complete local target for the device. `max_concurrency` (integer in `[1, 64]`, default `1`) sets the maximum concurrent sessions/requests on this model instance. `async_init` (boolean, default `true`) enables asynchronous multi-shard Genie initialization (pass `false` for synchronous loading; non-boolean values return `Q25O_INPUT`). |
-| `q25o_processor_open` | `model_dir` (string) | `target` (string), Omit it to select the sole complete local target for preprocessing. |
+| `q25o_model_open` | `model_file` (string) | `mmproj_file` (string, optional for multimodal inputs), `context_length` (`"auto"` or integer in `[512, 32768]`, default `"auto"` = `8192`), `kv_cache_type` (`"auto"`, `"q8_0"`, `"f16"`, default `"auto"` = `"q8_0"`), `max_image_tokens` (`"auto"` or `[64, 4096]`, default `"auto"` = `1024`), `max_video_tokens` (`"auto"` or `[128, 4096]`, default `"auto"` = `1500`), `max_concurrency` (`[1, 64]`, default `1`), `async_init` (boolean, default `true`), `load_threads` (`[1, 8]`, default `3`; normalized to `1` when `async_init` is `false`). |
 | `q25o_request_create`, `q25o_model_count` | One of `messages` (array) or `prompt` (string) | Generation options below. `cache_handle` (integer) selects a cache from this model. `images` (string or array of strings) and `audio` (string) are local paths (JPEG/PNG images, WAV/FLAC/MP3 audio) for the final user message and cannot be combined with media in `messages`. |
 | `q25o_request_create_tensors`, `q25o_model_count_tensors` | None. Pass the prepared tensor views as separate C arguments. | Generation options below and `cache_handle` (integer) from the same model. |
 | `q25o_cache_save` | `path` (string), a new destination directory | None |
 | `q25o_cache_load` | `path` (string), a saved snapshot directory | None |
-| `q25o_cache_fork` | `system` (string), `retain_from_turn` (integer, zero-based index of the first completed turn to retain) | None |
+| `q25o_cache_fork` | **Unsupported on PNPU** (returns `Q25O_UNSUPPORTED`; `cache_rebuild` is `false`) | Use `q25o_cache_reset` + `cache_seed_history` instead. |
 | `q25o_processor_template` | `conversation` (array), with the message structure below | `add_generation_prompt` (boolean, default `false`). When true, the last message must be from the user. Media items mark where tensors are inserted during processing. |
 | `q25o_processor_process` | `text` (string), the rendered template | None. Supply media tensors as separate C arguments, in modality order with zero-based names. |
 | `q25o_processor_decode` | `sequences` (array of integer token arrays) | `skip_special_tokens` (boolean, default `false`). |
@@ -76,9 +75,9 @@ whitespace-only string renders an empty system prompt (distinct from omitting
 `system`), and template control markers such as `<|` return `Q25O_INPUT`. The first cached generation accepts an optional `system` message and either one
 `user` message or full prior `user`/`assistant` history (`cache_seed_history`).
 Cached continuations take one new `user` message only (passing `system` or
-repeated history returns `Q25O_INPUT`). `q25o_cache_fork` uses the default
-system prompt when `system` is omitted or `null`, and applies the same trimming
-and empty-string rules when `system` is a string.
+repeated history returns `Q25O_INPUT`). `q25o_cache_fork` is unsupported in this PNPU SDK (`cache_rebuild` is `false`,
+returns `Q25O_UNSUPPORTED`); use `q25o_cache_reset` and re-seed history via
+`cache_seed_history` instead.
 
 | Generation key | Type and allowed values | Default |
 | --- | --- | --- |
@@ -146,16 +145,17 @@ invoking the NPU, restoring `valid=true` on an invalidated cache. With
 `max_concurrency > 1`, it clears only the target cache's slot without affecting
 other active sessions. Calling it during an active request returns `Q25O_BUSY`.
 
-Fork requires an idle, valid cache and a nonnegative `retain_from_turn` index
-(`0 <= retain_from_turn <= turns`; equal to `turns` retains zero turns). Omitting
-`system` or passing `null` uses the default system prompt. It returns a new
-independent cache on the same model; the source is unchanged and closing the old
-cache does not affect the new cache. Context-limit failures return `Q25O_INPUT`
-with `error_code="context_length_exceeded"` in `q25o_last_error()`. Invalid input, an
-unusable cache, an existing save destination or an out-of-range turn returns
-`Q25O_INPUT`. An active operation returns `Q25O_BUSY`. A closed handle or a call
-from a forked process returns `Q25O_CLOSED`. Close each cache returned by load
-or fork separately. Free each returned JSON buffer with `q25o_buffer_free`.
+Fork (`q25o_cache_fork`) is unsupported in this PNPU SDK (`cache_rebuild` is
+`false` in `q25o_model_query`) and always returns `Q25O_UNSUPPORTED`. To rebuild
+or trim conversation history with a different system prompt, call
+`q25o_cache_reset` and re-seed the retained history via `cache_seed_history` on
+the next request. Context-limit failures return `Q25O_INPUT` with
+`error_code="context_length_exceeded"` in `q25o_last_error()`. Invalid input or
+an unusable cache returns `Q25O_INPUT`, and an existing save destination returns
+`Q25O_RESOURCE`. An active operation returns `Q25O_BUSY`. A closed handle or a
+call from a forked process returns `Q25O_CLOSED`. Close each cache returned by
+`q25o_cache_load` separately. Free each returned JSON buffer with
+`q25o_buffer_free`.
 
 ### Tool calling and structured output
 
@@ -207,7 +207,7 @@ ownership of the output to the caller.
 | Output | Release after success |
 | --- | --- |
 | Model from `q25o_model_open` | `q25o_model_close` |
-| Cache from `q25o_cache_create`, `q25o_cache_load`, or `q25o_cache_fork` | `q25o_cache_close` |
+| Cache from `q25o_cache_create` or `q25o_cache_load` (`q25o_cache_fork` is unsupported on PNPU and returns `Q25O_UNSUPPORTED`) | `q25o_cache_close` |
 | Request from `q25o_request_create` or `q25o_request_create_tensors` | `q25o_request_release` |
 | Processor from `q25o_processor_open` | `q25o_processor_close` |
 | Batch from `q25o_processor_process` | `q25o_batch_close` |
@@ -222,4 +222,11 @@ another SDK call on the same thread.
 
 ## Example
 
-A complete program is in [examples/c/infer_tensors.c](../examples/c/infer_tensors.c).
+A complete program is in [examples/c/infer_chat.c](../examples/c/infer_chat.c).
+
+### Single-library PNPU layout and options
+
+`libqwen25_omni.so` statically merges the native PNPU inference core with audio and video preprocessing, and loads the Hexagon DSP runtime libraries from `sdk/lib/pnpu/` at runtime.
+
+- `q25o_model_open` requires `"model_file"` pointing to an encrypted `.pnpu` package (unencrypted or tampered files return `Q25O_INPUT`). Legacy `"model_dir"`, `"target"`, or non-PNPU `"backend"` fields return `Q25O_UNSUPPORTED`.
+- `q25o_request_create` accepts optional `"prefill_error_threshold"` (`0..99`, default `0`) alongside sampling parameters.

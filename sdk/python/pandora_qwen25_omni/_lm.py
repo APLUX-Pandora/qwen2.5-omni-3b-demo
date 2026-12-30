@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import struct
 import threading
+import weakref
 
 from ._backend import (_Model as _NativeModel, BusyError, ClosedError, InputError,
                   ResourceError, UnsupportedFeatureError, _freeze, _local_path)
@@ -20,7 +21,7 @@ _STATISTIC_KEYS = (
     'preprocess_ms', 'vision_ms', 'vision_invoke_ms', 'video_preprocess_ms', 'video_count', 'video_frames', 'video_units', 'video_tokens', 'video_preprocess_observed_cpus', 'audio_invoke_ms_list',
     'lm_ttft_ms', 'decode_tokens_per_second', 'total_native_request_ms',
     'cached_tokens', 'prefill_tokens_per_second', 'audio_encode_ms',
-    'generation_config',
+    'prefill_error_threshold', 'generation_config',
 )
 
 
@@ -99,6 +100,7 @@ class DynamicCache:
             if self._cache is None and bind:
                 native = model._model.create_cache()
                 self._owner, self._cache = model, native
+                model._caches.add(self)
             self._active = True
             return self._cache
 
@@ -116,6 +118,7 @@ class DynamicCache:
     def _from_native(cls, model, cache):
         obj = cls()
         obj._owner, obj._cache = model, cache
+        model._caches.add(obj)
         return obj
 
     def query(self):
@@ -409,16 +412,26 @@ class LanguageModel:
         raise TypeError('Use LanguageModel.from_pretrained')
 
     @classmethod
-    def from_pretrained(cls, model_dir, *, runtime=None, max_concurrency=1, async_init=True):
-        if type(max_concurrency) is not int or max_concurrency < 1 or max_concurrency > 64:
-            raise InputError('max_concurrency must be an integer in [1, 64]')
-        if type(async_init) is not bool:
-            raise InputError('async_init must be bool')
+    def from_pretrained(cls, model_file, *, mmproj_file=None,
+                        runtime=None, max_concurrency=1, async_init=True, load_threads=3,
+                        context_length="auto", kv_cache_type="auto", max_image_tokens="auto",
+                        max_video_tokens="auto"):
         obj = object.__new__(cls)
         obj._lock = threading.RLock()
-        obj._model = _NativeModel.from_pretrained(model_dir, runtime=runtime,
-                                                  max_concurrency=max_concurrency,
-                                                  async_init=async_init)
+        obj._caches = weakref.WeakSet()
+        obj._active_streams = 0
+        obj._model = _NativeModel.from_pretrained(
+            model_file,
+            mmproj_file=mmproj_file,
+            runtime=runtime,
+            max_concurrency=max_concurrency,
+            async_init=async_init,
+            load_threads=load_threads,
+            context_length=context_length,
+            kv_cache_type=kv_cache_type,
+            max_image_tokens=max_image_tokens,
+            max_video_tokens=max_video_tokens,
+        )
         return obj
 
     @property
@@ -429,31 +442,35 @@ class LanguageModel:
                       default_system_prompt=values.get('default_system_prompt', 'You are a helpful assistant.'),
                       tools=True, parallel_tool_calls=True, tool_format='qwen3',
                       response_format=['text', 'json_object', 'json_schema'],
-                      audio_streaming=False, video_input=True,
+                      audio_streaming=False, video_input=('video' in values.get('inputs', ())),
                       streaming=bool(values.get('text_streaming')), cross_turn_cache=True,
                       max_concurrency=int(values.get('max_concurrency', 1)),
                       async_init=bool(values.get('async_init', True)),
-                      cache_query=True, cache_snapshot=True, cache_rebuild=True, cache_reset=True, cache_turn_rollback=True,
+                      cache_query=True, cache_snapshot=True,
+                      cache_rebuild=bool(values.get('cache_rebuild', True)),
+                      cache_reset=True, cache_turn_rollback=True,
                       token_count=True, generation_statistics=True,
                       generation_parameters=[name for name in
                           ('max_new_tokens','do_sample','temperature','top_p','top_k','repetition_penalty',
-                           'presence_penalty','frequency_penalty','seed')
+                           'presence_penalty','frequency_penalty','seed','prefill_error_threshold')
                           if name in values.get('generation_parameters', ())])
         return _freeze(values)
 
     def _options(self, max_new_tokens, do_sample, temperature, top_p, top_k,
                  repetition_penalty, return_audio, thinking=False, presence_penalty=None,
-                 frequency_penalty=None, seed=None):
+                 frequency_penalty=None, seed=None, prefill_error_threshold=None):
         self._model._check()
         if thinking is not False:
             raise UnsupportedFeatureError('Thinking mode is not delivered by this model')
         if return_audio is not False:
             raise UnsupportedFeatureError('Speech output is not delivered by this model')
         supported = self._model.capabilities.get('generation_parameters', ())
+        eff_pet = prefill_error_threshold
         for name, value in [('max_new_tokens', max_new_tokens), ('do_sample', do_sample),
                             ('temperature', temperature), ('top_p', top_p), ('top_k', top_k),
                             ('repetition_penalty', repetition_penalty), ('presence_penalty', presence_penalty),
-                            ('frequency_penalty', frequency_penalty), ('seed', seed)]:
+                            ('frequency_penalty', frequency_penalty), ('seed', seed),
+                            ('prefill_error_threshold', eff_pet)]:
             if value is not None and name not in supported:
                 raise UnsupportedFeatureError('Native backend cannot control ' + name)
         if do_sample is not None and type(do_sample) is not bool:
@@ -477,6 +494,8 @@ class LanguageModel:
                 raise InputError(name + ' must be in [-2, 2]')
         if seed is not None and (type(seed) is not int or not 0 <= seed <= 4294967295):
             raise InputError('seed must be an int in [0, 4294967295]')
+        if eff_pet is not None and (type(eff_pet) is not int or not 0 <= eff_pet <= 99):
+            raise InputError('prefill_error_threshold must be an int in [0, 99]')
         return {name: value for name, value in {
             "max_new_tokens": max_new_tokens,
             "do_sample": do_sample,
@@ -487,17 +506,21 @@ class LanguageModel:
             "presence_penalty": presence_penalty,
             "frequency_penalty": frequency_penalty,
             "seed": seed,
+            "prefill_error_threshold": eff_pet,
         }.items() if value is not None}
 
     def generate(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
                  top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None,
-                 frequency_penalty=None, seed=None, thinking=False, return_audio=False,
+                 frequency_penalty=None, seed=None, prefill_error_threshold=None,
+                 thinking=False, return_audio=False,
                  past_key_values=None, video_options=None, tools=None, tool_choice=None,
                  parallel_tool_calls=None, response_format=None):
         with self.generate_stream(messages, max_new_tokens=max_new_tokens, do_sample=do_sample,
                                   temperature=temperature, top_p=top_p, top_k=top_k,
                                   repetition_penalty=repetition_penalty, presence_penalty=presence_penalty,
-                                  frequency_penalty=frequency_penalty, seed=seed, thinking=thinking,
+                                  frequency_penalty=frequency_penalty, seed=seed,
+                                  prefill_error_threshold=prefill_error_threshold,
+                                  thinking=thinking,
                                   return_audio=return_audio, past_key_values=past_key_values,
                                   video_options=video_options, tools=tools, tool_choice=tool_choice,
                                   parallel_tool_calls=parallel_tool_calls,
@@ -508,14 +531,15 @@ class LanguageModel:
 
     def generate_stream(self, messages, *, max_new_tokens=None, do_sample=None, temperature=None,
                         top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None,
-                        frequency_penalty=None, seed=None, thinking=False,
+                        frequency_penalty=None, seed=None, prefill_error_threshold=None,
+                        thinking=False,
                         return_audio=False, past_key_values=None, video_options=None,
                         tools=None, tool_choice=None, parallel_tool_calls=None,
                         response_format=None):
         options = self._options(max_new_tokens, do_sample, temperature, top_p, top_k,
                                 repetition_penalty, return_audio, thinking=thinking,
                                 presence_penalty=presence_penalty, frequency_penalty=frequency_penalty,
-                                seed=seed)
+                                seed=seed, prefill_error_threshold=prefill_error_threshold)
         if parallel_tool_calls is not None and type(parallel_tool_calls) is not bool:
             raise InputError('parallel_tool_calls must be bool')
         if tools is not None:
@@ -542,7 +566,9 @@ class LanguageModel:
             if cache is not None:
                 cache._release()
             raise
-        return _GenerationStream(stream, cache)
+        with self._lock:
+            self._active_streams += 1
+        return _GenerationStream(stream, cache, self)
 
     def inspect_video(self, path):
         """Probe local video container metadata without decoding pixels."""
@@ -596,6 +622,22 @@ class LanguageModel:
 
     def close(self):
         with self._lock:
+            if self._active_streams > 0:
+                raise BusyError('Close active streams before closing the model')
+            for cache in list(self._caches):
+                with cache._lock:
+                    if cache._active:
+                        raise BusyError('Close active cache operations before closing the model')
+                    if not cache._closed:
+                        if cache._cache is not None:
+                            try:
+                                cache._cache.close()
+                            except ClosedError:
+                                pass
+                            cache._cache = None
+                        cache._owner = None
+                        cache._closed = True
+            self._caches.clear()
             self._model.close()
 
     def __enter__(self):
@@ -607,8 +649,9 @@ class LanguageModel:
 
 
 class _GenerationStream:
-    def __init__(self, stream, cache):
-        self._stream, self._cache = stream, cache
+    def __init__(self, stream, cache, owner=None):
+        self._stream, self._cache, self._owner = stream, cache, owner
+        self._counted = owner is not None
         self._result = None
         self._closed = False
         self._text = ""
@@ -642,6 +685,10 @@ class _GenerationStream:
         finally:
             if self._stream._closed:
                 self._closed = True
+                if self._counted and self._owner is not None:
+                    with self._owner._lock:
+                        self._owner._active_streams = max(0, self._owner._active_streams - 1)
+                    self._counted = False
                 if self._cache is not None:
                     self._cache._release(valid=None)
 
@@ -660,6 +707,10 @@ class _GenerationStream:
             except BaseException:
                 if self._stream._closed:
                     self._closed = True
+                    if self._counted and self._owner is not None:
+                        with self._owner._lock:
+                            self._owner._active_streams = max(0, self._owner._active_streams - 1)
+                        self._counted = False
                     if self._cache is not None:
                         self._cache._release(valid=None)
                 raise
@@ -670,6 +721,10 @@ class _GenerationStream:
             else:
                 self._result = GenerationResult('', None, 'cancelled')
             self._closed = True
+            if self._counted and self._owner is not None:
+                with self._owner._lock:
+                    self._owner._active_streams = max(0, self._owner._active_streams - 1)
+                self._counted = False
             if self._cache is not None:
                 self._cache._release(valid=None)
 

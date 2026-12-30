@@ -3,7 +3,8 @@ from pathlib import Path
 
 from pandora_qwen25_omni import LanguageModel
 
-MODEL_DIR = "models"
+MODEL_FILE = Path("models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu")
+MMPROJ_FILE = Path("models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu")
 SAMPLES = Path(__file__).resolve().parents[1] / "assets"
 SYSTEM = (
     "You are Qwen, a virtual human developed by the Qwen Team, Alibaba Group, "
@@ -23,10 +24,10 @@ messages = [
         ],
     },
 ]
-with LanguageModel.from_pretrained(MODEL_DIR) as model:
+with LanguageModel.from_pretrained(MODEL_FILE, mmproj_file=MMPROJ_FILE) as model:
     result = model.generate(
         messages,
-        max_new_tokens=512,
+        max_new_tokens=128,
         do_sample=False,
         repetition_penalty=1.0,
     )

@@ -1,9 +1,11 @@
 """Run concurrent streaming requests and isolated multi-turn caches on one loaded model."""
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from pandora_qwen25_omni import DynamicCache, LanguageModel
 
-MODEL_DIR = "models"
+MODEL_FILE = Path("models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu")
+MMPROJ_FILE = Path("models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu")
 MAX_CONCURRENCY = 2
 SESSIONS = (
     ("Session A", ("我叫小秦。", "我叫什么？")),
@@ -30,12 +32,16 @@ def run_session(model, label, turns):
     return label, outputs
 
 
-with LanguageModel.from_pretrained(MODEL_DIR, max_concurrency=MAX_CONCURRENCY) as model:
-    print("max_concurrency:", model.capabilities["max_concurrency"])
-    with ThreadPoolExecutor(max_workers=len(SESSIONS)) as pool:
+with LanguageModel.from_pretrained(
+    MODEL_FILE,
+    mmproj_file=MMPROJ_FILE,
+    max_concurrency=MAX_CONCURRENCY,
+) as model:
+    with ThreadPoolExecutor(max_workers=MAX_CONCURRENCY) as pool:
         futures = [pool.submit(run_session, model, label, turns) for label, turns in SESSIONS]
-        for fut in futures:
-            label, outputs = fut.result()
-            for question, answer, n_chunks in outputs:
-                print(f"[{label}] User: {question}")
-                print(f"[{label}] Assistant ({n_chunks} chunks): {answer}")
+        for future in futures:
+            label, outputs = future.result()
+            print(f"=== {label} ===")
+            for question, answer, chunk_count in outputs:
+                print(f"User: {question}")
+                print(f"Assistant ({chunk_count} chunks): {answer}")

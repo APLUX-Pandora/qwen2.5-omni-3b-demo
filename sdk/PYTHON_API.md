@@ -12,7 +12,10 @@ and closes the model when the context ends.
 ```python
 from pandora_qwen25_omni import LanguageModel
 
-with LanguageModel.from_pretrained("models") as model:
+with LanguageModel.from_pretrained(
+    "models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu",
+    mmproj_file="models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu",
+) as model:
     messages = [{"role": "user", "content": "请用一句话介绍你自己。"}]
     result = model.generate(
         messages,
@@ -35,11 +38,11 @@ arrive during generation.
 
 | Public entry | Use | Return | Example or detailed contract |
 | --- | --- | --- | --- |
-| `LanguageModel.from_pretrained(model_dir, *, runtime=None, max_concurrency=1, async_init=True)` | Load a local package | `LanguageModel` | [Text chat](../examples/python/01_text_chat.py), [Concurrent chat](../examples/python/06_concurrency.py) |
+| `LanguageModel.from_pretrained(model_file, *, mmproj_file=None, runtime=None, max_concurrency=1, async_init=True, load_threads=3, context_length="auto", kv_cache_type="auto", max_image_tokens="auto", max_video_tokens="auto")` | Load encrypted `.pnpu` model files | `LanguageModel` | [Text chat](../examples/python/01_text_chat.py), [Concurrent chat](../examples/python/06_concurrency.py) |
 | `model.generate(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None, video_options=None)` | Generate a complete answer from ordered messages | `GenerationResult` | [Image chat](../examples/python/02_image_chat.py), [Video chat](../examples/python/04_video_chat.py) |
 | `model.generate_stream(messages, *, max_new_tokens=None, do_sample=None, temperature=None, top_p=None, top_k=None, repetition_penalty=None, presence_penalty=None, frequency_penalty=None, seed=None, thinking=False, return_audio=False, past_key_values=None, video_options=None)` | Consume answer increments from ordered messages | Managed stream with `stream.result` | [Streaming](#streaming-and-early-exit) |
 | `DynamicCache()` | Create an empty cache for explicit cross-turn reuse | `DynamicCache` | [Multi-turn chat](../examples/python/05_multi_turn.py) |
-| `cache.query()`, `cache.reset()`, `cache.rebuild(*, system=None, retain_from_turn)` | Inspect cache usage, clear the cache, or rebuild a suffix | Read-only mapping, `None`, or new `DynamicCache` | [Context management](#context-management-and-snapshots) |
+| `cache.query()`, `cache.reset()` (`cache.rebuild(...)` unsupported) | Inspect cache usage or clear the cache; `cache.rebuild()` is unsupported on PNPU (raises `UnsupportedFeatureError` — use `cache.reset()` + `cache_seed_history`) | Read-only mapping or `None` | [Context management](#context-management-and-snapshots) |
 | `cache.save(path)`, `DynamicCache.load(path, model)` | Save and restore a completed conversation | Read-only save metrics or new `DynamicCache` | [Context management](#context-management-and-snapshots) |
 | `model.count_tokens(messages, *, thinking=False, return_audio=False, past_key_values=None, max_new_tokens=None, video_options=None)` | Plan the token budget before generation | Read-only mapping | [Token planning](#token-planning) |
 | `model.inspect_video(path)` | Probe local video container metadata without decoding pixels | `dict` | [Video input and preprocessing](#video-input-and-preprocessing) |
@@ -53,15 +56,21 @@ arrive during generation.
 
 | Parameter | Type and default | Meaning and restrictions |
 | --- | --- | --- |
-| `model_dir` | Required local `str` or text-valued `os.PathLike` | Package root containing `models.json`. Relative paths use the caller's working directory. |
+| `model_file` | Required local `str` or text-valued `os.PathLike` | Path to encrypted main `.pnpu` model file. Unencrypted or tampered files raise `InputError`. |
+| `mmproj_file` | Optional local `str` or `os.PathLike` (default `None`) | Path to encrypted multimodal `.pnpu` projector file (required for image, audio, and video inputs). |
 | `runtime` | This SDK's `Runtime` or `None` | `None` creates a model-owned default Runtime. An explicit Runtime is caller-owned. See [Runtime](RUNTIME_API.md). |
 | `max_concurrency` | Positive `int` in `[1, 64]` (default `1`) | Maximum concurrent sessions/requests sharing one loaded model instance (`1` uses the single-stream path; `> 1` enables single-instance multi-slot scheduling with isolated multi-`DynamicCache` turns, exclusive multimodal encoder arbitration, and concurrent-safe snapshots). Inactive concurrent sessions stay in host memory and swap into the NPU on slice boundaries without increasing device virtual address space. Exposed in `model.capabilities["max_concurrency"]`. |
-| `async_init` | `bool` (default `True`) | Enables asynchronous multi-shard Genie initialization by default. Pass `async_init=False` to force synchronous loading. Non-boolean values raise `InputError`. Exposed in `model.capabilities["async_init"]`. |
+| `async_init` | `bool` (default `True`) | Enables parallel model initialization by default. Pass `async_init=False` to force serial loading (`capabilities["load_threads"]` becomes `1`). Non-boolean values raise `InputError`. |
+| `load_threads` | `int` in `[1, 8]` (default `3`) | Parallel initialization thread count when `async_init=True`. |
+| `context_length` | `"auto"` or `int` in `[512, 32768]` (default `"auto"`) | Context window size (`"auto"` resolves to `8192`). |
+| `kv_cache_type` | `"auto"`, `"q8_0"`, or `"f16"` (default `"auto"`) | KV cache precision (`"auto"` resolves to `"q8_0"`). |
+| `max_image_tokens` | `"auto"` or `int` in `[64, 4096]` (default `"auto"`) | Maximum visual tokens per image (`"auto"` resolves to `1024`). |
+| `max_video_tokens` | `"auto"` or `int` in `[128, 4096]` (default `"auto"`) | Maximum visual tokens per video (`"auto"` resolves to `1500`). |
 
-The loader discovers the single complete local resource set described by
-models.json. Model loading initializes the language model and both media tower
-contexts. Requests reuse those contexts until the model is closed.
-Prepare one resource set per model directory using the
+The loader opens the explicit encrypted `.pnpu` main model file (`model_file`)
+and optional multimodal projector file (`mmproj_file`), initializing the
+language model and multimodal contexts once and reusing them until the model
+is closed. Prepare the local `.pnpu` files using the
 [model setup guide](../docs/MODEL_SETUP.md#folder-layout).
 
 ### Ordered messages and media
@@ -89,10 +98,10 @@ the system prompt is stripped before rendering; passing an empty or
 whitespace-only string renders an empty system prompt rather than using the
 default. Template control markers such as `<|` raise `InputError`. With
 `past_key_values`, a `system` message is accepted only on the first turn
-(passing one on a cached continuation raises `InputError`), and
-`cache.rebuild(system=None, retain_from_turn=...)` uses the default system prompt
-when `system=None` and applies the same trimming and empty-string rules when a
-string is passed. Instructions and response-language preferences can be
+(passing one on a cached continuation raises `InputError`). `cache.rebuild()`
+is unsupported in this PNPU SDK (`capabilities["cache_rebuild"] == False`,
+raises `UnsupportedFeatureError`); use `cache.reset()` and re-seed history with
+`cache_seed_history` to change the system prompt or trim turns. Instructions and response-language preferences can be
 expressed in message text.
 
 - Each user message accepts up to eight images and one audio file, within the
@@ -104,8 +113,9 @@ expressed in message text.
 - Audio accepts WAV, FLAC, or MP3 files with 1–8 channels at 8–192 kHz.
   The SDK downmixes and resamples to mono 16 kHz as needed. Duration must be
   0.025–20 seconds. A conforming PCM16 or float32 WAV is used as supplied.
-- For the supplied model, usable context is 8160 tokens out of 8192 physical
-  tokens. Input, media, history and reserved output share that budget.
+- The context window is configurable via `context_length` (`"auto"` resolves to
+  `8192`, range `[512, 32768]`), with `context_usable_tokens == context_capacity`.
+  Input, media, history and reserved output share that budget.
   Over-budget requests fail; the SDK does not compress, summarize, or implicitly
   truncate history or drop media.
 - Each call handles one conversation. Generated speech, remote media URLs
@@ -189,7 +199,7 @@ cache binding or output budget raises `InputError`. See [Errors](#errors).
 `model.capabilities` declares `default_system_prompt` (`"You are a helpful assistant."`),
 `thinking_history` (`"upstream"`), and the boolean flags `multi_turn`, `cross_turn_cache`,
 `cache_seed_history` (`True`: an empty cache accepts optional system and multi-turn
-history on its first call), `cache_query`, `cache_snapshot`, `cache_rebuild`, `cache_reset`,
+history on its first call), `cache_query`, `cache_snapshot`, `cache_rebuild` (`False` — unsupported on PNPU; use `cache.reset()` + `cache_seed_history`), `cache_reset`,
 `cache_turn_rollback`, `thinking` (`False`), `token_count` and `generation_statistics`,
 plus `inputs`, `outputs`, `image_formats`, `audio_formats`, `max_images_per_message`,
 `max_audio_per_message`, `context_capacity` and `context_usable_tokens`.
@@ -260,7 +270,10 @@ exception has a read-only `category` attribute (`input`, `unsupported`, `busy`,
 A short normal-streaming example keeps the model open until the stream closes:
 
 ```python
-with LanguageModel.from_pretrained("models") as model:
+with LanguageModel.from_pretrained(
+    "models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu",
+    mmproj_file="models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu",
+) as model:
     with model.generate_stream(
         [{"role": "user", "content": "Explain on-device AI briefly."}],
         max_new_tokens=512,
@@ -275,7 +288,10 @@ with LanguageModel.from_pretrained("models") as model:
 For early exit, leave the stream context after the first nonempty increment:
 
 ```python
-with LanguageModel.from_pretrained("models") as model:
+with LanguageModel.from_pretrained(
+    "models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu",
+    mmproj_file="models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu",
+) as model:
     with model.generate_stream(
         [{"role": "user", "content": "Write a long story about a robot."}],
         max_new_tokens=512,
@@ -336,7 +352,7 @@ rejected. Create SDK objects independently in the destination process.
 
 ### Video input and preprocessing
 
-The model supports local video input (`"video"` in `capabilities["inputs"]`) in `"frames"` preprocessing mode, combining frame sampling (`temporal_patch_size=2`, two frames per visual unit) with native mono 16 kHz audio track extraction when an audio stream is present.
+The model supports local video input (`"video"` in `capabilities["inputs"]`) in `"frames"` preprocessing mode, extracting visual frames only (`temporal_patch_size=2`, two frames per visual unit; `audio_included` is `False` and `estimated_audio_tokens` is `0`). If a video has an audio track, pass it separately via an `"audio"` content item.
 
 | Method | Purpose | Return |
 | --- | --- | --- |
@@ -361,20 +377,21 @@ Unsupported or cross-mode keys (such as `target_canvases`, `group_size`, `images
 
 | Operation | Parameters and result |
 | --- | --- |
-| `cache.query()` | Returns a read-only mapping with `turns`, `logical_history_tokens`, `system_tokens`, `turn_tokens` (read-only tuple of per-turn token counts from oldest to newest, including chat template tokens, satisfying `system_tokens + sum(turn_tokens) == logical_history_tokens`), `context_capacity`, `context_usable_tokens`, `remaining_tokens`, and `valid` (all counts are `0` and `turn_tokens` is `()` on an unbound or reset cache). |
+| `cache.query()` | Returns a read-only mapping with `turns`, `logical_history_tokens`, `system_tokens`, `turn_tokens` (read-only tuple of per-turn token counts from oldest to newest, including chat template tokens, satisfying `system_tokens + sum(turn_tokens) == logical_history_tokens`), `context_capacity`, `context_usable_tokens`, `remaining_tokens`, and `valid` (on an unbound cache all counts are `0` and `turn_tokens` is `()`; on a bound cache after `reset()`, `turns`, `logical_history_tokens`, and `system_tokens` are `0` and `turn_tokens` is `()`, while `context_capacity`, `context_usable_tokens`, and `remaining_tokens` reflect the bound model's capacity). |
 | `cache.reset()` | Clears the entire conversation (including the system prompt and all turns) immediately without invoking the NPU, leaving the cache empty and `valid=True` (recovers a previously invalidated cache). With `max_concurrency > 1`, only clears this cache's slot without affecting other sessions. Raises `BusyError` while an operation is active on this cache/model or `ClosedError` on a closed cache. Combine with `cache.query()` and `cache_seed_history` to trim and re-seed history explicitly. |
-| `cache.save(path)` | Pass a new local directory path as a `str` or text-valued `os.PathLike`. The idle cache must have a completed turn. Returns read-only `path` (absolute destination string), `total_bytes`, `save_ms` and `history_tokens`. An existing destination raises `InputError`. |
+| `cache.save(path)` | Pass a new local directory path as a `str` or text-valued `os.PathLike`. The idle cache must have a completed turn. Returns read-only `path` (absolute destination string), `total_bytes`, `save_ms` and `history_tokens`. An existing or unwritable destination raises `ResourceError`. |
 | `DynamicCache.load(path, model)` | Pass the saved directory path and an open `LanguageModel` with the matching model package. Returns a separate cache bound to that model instance in the calling process, ready for the next user message. Loading restores the exact KV cache and image positions without recomputing history; it takes milliseconds when the model has an idle conversation slot (closed caches return theirs). Snapshots saved by earlier SDK versions still load. An unavailable directory raises `ResourceError`. An invalid or incompatible snapshot raises `InputError`. |
-| `cache.rebuild(*, system=None, retain_from_turn)` | Pass `system=None` for the default system prompt, `""` (or whitespace) for an empty system prompt, or custom text (no template control markers or NUL), and a zero-based `retain_from_turn` index (`0 <= retain_from_turn <= turns`; equal to `turns` retains zero turns). Returns a new independent cache on the same model; closing the old cache is safe and does not affect the new cache. Failures leave the source unchanged; context overflow raises `InputError` with `code="context_length_exceeded"`. |
+| `cache.rebuild(*, system=None, retain_from_turn)` | **Unsupported on PNPU** (`capabilities["cache_rebuild"] == False`). Calling it raises `UnsupportedFeatureError`. Use `cache.reset()` followed by re-seeding trimmed history via `cache_seed_history` instead. |
 
 Snapshots contain private conversation data. Save them in a private location
 and load snapshots from trusted sources. Keep the directory intact and manage
 its lifetime separately from the model and cache. A snapshot can be loaded in a
 new process with a matching model package. Cache handles remain process-local.
 
-Query, reset, save, load and rebuild require the relevant resources to be idle and
+Query, reset, save, and load require the relevant resources to be idle and
 raise `BusyError` during a conflicting operation or `ClosedError` for a closed
-or inherited handle. Close each cache returned by load or rebuild separately,
+or inherited handle (`cache.rebuild()` always raises `UnsupportedFeatureError`
+on PNPU). Close each cache returned by `DynamicCache.load()` separately,
 before closing the model. Read-only mappings are ordinary Python values and
 require no release.
 
@@ -394,7 +411,7 @@ in [Runtime](RUNTIME_API.md).
 ### C integration
 
 The [C ABI guide](../docs/C_ABI.md), [public header](include/qwen25_omni.h)
-and [C example](../examples/c/infer_tensors.c) cover direct native integration.
+and [C example](../examples/c/infer_chat.c) cover direct native integration.
 
 ### Tool calling and structured output
 
@@ -412,4 +429,8 @@ and [C example](../examples/c/infer_tensors.c) cover direct native integration.
 - **Results and streaming**: `GenerationResult.tool_calls` returns a flat list of `{"id", "name", "arguments"}` dicts and sets `finish_reason="tool_calls"` when tool calls are emitted. During `generate_stream()`, `GenerationUpdate.tool_call_deltas` yields streaming deltas `[{"index", "id", "name", "arguments"}]`.
 - **Multi-turn KV cache reuse**: After a turn finishes with `finish_reason="tool_calls"`, `DynamicCache` commits the turn normally. Pass the tool result(s) as `[{"role": "tool", "tool_call_id": tc["id"], "name": tc["name"], "content": "..."}]` on the next call with the same `past_key_values=cache` to reuse the cached KV (`cached_tokens > 0`). Stateless multi-turn requests also accept `assistant` messages with `tool_calls` followed by `role="tool"` messages.
 - **Token counting**: `count_tokens(..., tools=..., tool_choice=..., parallel_tool_calls=...)` includes the rendered tools system prompt in `input_tokens`.
-- **Recommended sampling (`models.json`)**: `models.json` records `recommended_generation` as the single source of truth (`source`: upstream `Qwen/Qwen2.5-Omni-3B` `generation_config.json` and `README.md`, which specify no sampling overrides and default to greedy decoding: `do_sample=False, repetition_penalty=1.0`). Omitting sampling parameters in SDK/API calls always uses the fixed universal greedy default and unlimited output length.
+- **Recommended sampling**: Upstream `Qwen/Qwen2.5-Omni-3B` `generation_config.json` and `README.md` specify no sampling overrides and default to greedy decoding (`do_sample=False, repetition_penalty=1.0`). Omitting sampling parameters in SDK/API calls always uses the fixed universal greedy default and unlimited output length.
+
+### Per-request `prefill_error_threshold`
+
+`generate()` and `generate_stream()` accept `prefill_error_threshold: int | None = None` alongside sampling parameters (integer range `0..99`; `None` or `0` disables adaptive residual compensation for full-speed prefill; `1..99` sets the activation quantization L1 relative error percentage threshold, e.g. `10` or `20` for higher precision). Each request applies the value statelessly without reloading, resets to `0` when omitted or `None`, works with both greedy and sampled decoding, and reports the effective integer in `result.statistics["prefill_error_threshold"]`. Passing a non-integer, boolean, or out-of-range value raises `InputError`.

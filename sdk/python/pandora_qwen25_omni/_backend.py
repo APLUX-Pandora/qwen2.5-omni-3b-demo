@@ -1,4 +1,3 @@
-import codecs
 import ctypes as C
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -165,21 +164,50 @@ def _local_path(path, label):
 class _Model:
     def __init__(self): raise TypeError("Use _Model.from_pretrained")
     @classmethod
-    def from_pretrained(cls, model_dir, *, runtime=None, max_concurrency=1, async_init=True):
+    def from_pretrained(cls, model_file, *, mmproj_file=None,
+                        runtime=None, max_concurrency=1, async_init=True, load_threads=3,
+                        context_length="auto", kv_cache_type="auto", max_image_tokens="auto",
+                        max_video_tokens="auto"):
         if runtime is not None and not isinstance(runtime, Runtime):
             raise InputError("Runtime provider mismatch")
+        if runtime is not None:
+            rt_kind = getattr(runtime, "_backend_kind", None)
+            if rt_kind == "qnn":
+                raise UnsupportedFeatureError("Runtime(qnn=...) is not supported by this PNPU SDK")
         if type(max_concurrency) is not int or max_concurrency < 1 or max_concurrency > 64:
             raise InputError("max_concurrency must be an integer in [1, 64]")
         if type(async_init) is not bool:
             raise InputError("async_init must be bool")
+        if type(load_threads) is not int or load_threads < 1 or load_threads > 8:
+            raise InputError("load_threads must be an integer in [1, 8]")
+        if model_file is None:
+            raise InputError("model_file pointing to an encrypted .pnpu package is required")
+        if context_length != "auto" and (type(context_length) is not int or not (512 <= context_length <= 32768)):
+            raise InputError("context_length must be 'auto' or an integer in [512, 32768]")
+        if kv_cache_type not in ("auto", "q8_0", "f16"):
+            raise InputError("kv_cache_type must be 'auto', 'q8_0', or 'f16'")
+        if max_image_tokens != "auto" and (type(max_image_tokens) is not int or not (64 <= max_image_tokens <= 4096)):
+            raise InputError("max_image_tokens must be 'auto' or an integer in [64, 4096]")
+        if max_video_tokens != "auto" and (type(max_video_tokens) is not int or not (128 <= max_video_tokens <= 4096)):
+            raise InputError("max_video_tokens must be 'auto' or an integer in [128, 4096]")
+        values = {
+            "model_file": _local_path(model_file, "PNPU model file"),
+            "max_concurrency": max_concurrency,
+            "async_init": async_init,
+            "load_threads": load_threads,
+            "context_length": context_length,
+            "kv_cache_type": kv_cache_type,
+            "max_image_tokens": max_image_tokens,
+            "max_video_tokens": max_video_tokens,
+        }
+        if mmproj_file is not None:
+            values["mmproj_file"] = _local_path(mmproj_file, "PNPU mmproj file")
+
         obj = object.__new__(cls)
         obj._pid, obj._closed = os.getpid(), True
         obj._close_lock = threading.Lock()
         obj._native = _Native()
         try:
-            values = {"model_dir": _local_path(model_dir, "model directory"),
-                      "max_concurrency": max_concurrency,
-                      "async_init": async_init}
             with (nullcontext() if runtime is None else runtime.borrow_handle()) as native_handle:
                 obj._handle = obj._native.create("model_open", values, native_handle)
             obj._closed = False
@@ -365,7 +393,6 @@ class _Stream:
         self._model, self._native, self._pid = model, model._native, os.getpid()
         self._handle = request_handle if request_handle is not None else self._native.create("request_create", values, model._handle)
         self._queue, self._done, self._closing = queue.Queue(16), threading.Event(), threading.Event()
-        self._decoder = codecs.getincrementaldecoder("utf-8")("strict")
         self._thread = None; self._error = None; self._result = None
         self._text = ""; self._closed = False; self._terminal = False
         self._close_lock = threading.Lock()

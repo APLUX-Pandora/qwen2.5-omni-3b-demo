@@ -1,11 +1,14 @@
 """Text generation and streaming from the Demo root: python examples/python/01_text_chat.py."""
+from pathlib import Path
+
 from pandora_qwen25_omni import LanguageModel
 
-MODEL_DIR = "models"
+MODEL_FILE = Path("models/targets/pnpu/Qwen2.5-Omni-3B-Q4_K_M.pnpu")
+MMPROJ_FILE = Path("models/targets/pnpu/mmproj-Qwen2.5-Omni-3B-Q8_0.pnpu")
 QUESTION = "请用一句话介绍你自己。"
 STREAM_QUESTION = "用两句话说明端侧推理的优点。"
 
-with LanguageModel.from_pretrained(MODEL_DIR) as model:
+with LanguageModel.from_pretrained(MODEL_FILE, mmproj_file=MMPROJ_FILE) as model:
     result = model.generate(
         [{"role": "user", "content": QUESTION}],
         max_new_tokens=512,

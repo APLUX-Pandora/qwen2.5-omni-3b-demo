@@ -15,7 +15,6 @@ class Build(build_py):
         header = library.read_bytes()[:20]
         if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != 183:
             raise RuntimeError("Expected Linux AArch64 native library")
-        # Reused build directories must not retain withdrawn public modules.
         for name in ("qwen25_omni", "pandora_qwen25_omni"):
             package_dir = Path(self.build_lib) / name
             if package_dir.exists():
@@ -24,9 +23,13 @@ class Build(build_py):
         destination = Path(self.build_lib) / "pandora_qwen25_omni" / "lib"
         destination.mkdir(parents=True, exist_ok=True)
         for name in ("libqwen25_omni.so", "LICENSE"):
-            shutil.copyfile(library_dir / name, destination / name)
-        shutil.copytree(library_dir / "qnn248", destination / "qnn248")
-        shutil.copytree(library_dir / "ffmpeg", destination / "ffmpeg")
+            src = library_dir / name
+            if src.is_file():
+                shutil.copyfile(src, destination / name)
+        for subdir in ("pnpu", "ffmpeg"):
+            src_dir = library_dir / subdir
+            if src_dir.is_dir():
+                shutil.copytree(src_dir, destination / subdir)
 
     def get_outputs(self, include_bytecode=1):
         outputs = super().get_outputs(include_bytecode)
@@ -45,7 +48,6 @@ class BinaryDistribution(Distribution):
 
 class PlatformWheel(bdist_wheel):
     def get_tag(self):
-        # The supplied library is Linux AArch64 even when packaging on another host.
         return "py3", "none", "linux_aarch64"
 
 
